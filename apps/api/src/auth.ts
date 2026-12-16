@@ -12,6 +12,7 @@ import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { organization } from 'better-auth/plugins';
 import type { SendEmail } from './email.ts';
+import { describeError } from './errors.ts';
 
 export interface AuthOptions {
   db: Db;
@@ -28,6 +29,19 @@ export function createAuth({ db, secret, webUrl, sendEmail }: AuthOptions) {
     basePath: '/api/auth',
     secret,
     telemetry: { enabled: false },
+    // Its own error logging would print query values, such as emails and session tokens.
+    logger: {
+      level: 'warn',
+      log: (level, message, ...details: unknown[]) => {
+        const [error] = details.filter((detail) => detail instanceof Error);
+        console.error(
+          JSON.stringify({ level, msg: message, ...(error && { err: describeError(error) }) }),
+        );
+      },
+    },
+    // Unexpected errors go to the API's error handler. Expected ones, such as a wrong password,
+    // still get their normal answer.
+    onAPIError: { throw: true },
     database: drizzleAdapter(db, {
       provider: 'pg',
       schema: {

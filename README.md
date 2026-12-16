@@ -4,7 +4,7 @@ Receives webhooks, stores them safely, and delivers them to your application wit
 
 HookFlow delivers **at least once**. Duplicates can happen, so receivers should handle the same event twice safely.
 
-**Status:** accounts, organizations, projects and API keys work. Webhooks can't be received or delivered yet.
+**Status:** HookFlow receives, verifies and stores webhooks. It doesn't deliver them to your application yet.
 
 ## Run it locally
 
@@ -42,6 +42,32 @@ Node runs the backend TypeScript directly, so the backend has no build step.
 - Foreign keys include the organization, so a row can't point at another tenant's data.
 - A new table with an `organization_id` needs `tenantIsolation()` in the schema. A test fails without it.
 - `createOwnerDb()` sees every tenant. Use it only for migrations, tests and trusted background jobs.
+
+## How webhooks are received
+
+Providers send webhooks to `/in/<token>` on the API. Each source has its own token.
+
+1. The signature is checked against the exact bytes received. Nothing unsigned is saved.
+2. The event, its deliveries and their outbox rows are saved in one transaction.
+3. Only then does the provider get a success answer. If saving fails, it gets an error and tries again.
+
+| Source          | Signature                                   | How duplicates are spotted             |
+| --------------- | ------------------------------------------- | -------------------------------------- |
+| Stripe          | `Stripe-Signature`, at most 5 minutes old   | Event ID                               |
+| Paystack        | `Paystack-Signature`, at most 5 minutes old | Identical body                         |
+| Another service | HMAC-SHA256 in a header you choose          | A header you choose, or identical body |
+
+Paystack's older `X-Paystack-Signature` isn't supported, because checking it needs your Paystack secret key. Generate a webhook signing secret in the Paystack dashboard instead.
+
+Signing secrets are encrypted with `ENCRYPTION_KEY`. If you lose that key, every secret has to be entered again.
+
+To try a source with the local services running, set `SECRET` and `URL` to its signing secret and address:
+
+```sh
+BODY='{"event":"charge.success","data":{"id":1}}'; TIME=$(date +%s)
+SIGNATURE=$(printf '%s.%s' "$TIME" "$BODY" | openssl dgst -sha512 -hmac "$SECRET" | awk '{print $NF}')
+curl "$URL" -H "Paystack-Signature: t=$TIME,v1=whk_test:$SIGNATURE" -d "$BODY"
+```
 
 ## Common commands
 

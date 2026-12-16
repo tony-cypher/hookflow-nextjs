@@ -11,6 +11,13 @@ const variables = {
   WEB_URL: z.url({ protocol: /^https?$/ }),
   /** Signs session cookies. */
   AUTH_SECRET: z.string().min(32),
+  /** Public address that providers send webhooks to. */
+  INGEST_URL: z.url({ protocol: /^https?$/ }),
+  /** Encrypts signing secrets. Losing it means every customer has to enter theirs again. */
+  ENCRYPTION_KEY: z
+    .string()
+    .regex(/^[A-Za-z0-9+/]{43}=$/)
+    .transform((key) => Buffer.from(key, 'base64')),
   SMTP_URL: z.url({ protocol: /^smtps?$/ }),
   EMAIL_FROM: z.string().min(3),
 };

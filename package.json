@@ -14,7 +14,7 @@
     "db:migrate": "pnpm --filter @hookflow/db run migrate",
     "build": "pnpm -r run build",
     "typecheck": "pnpm -r run typecheck",
-    "lint": "eslint .",
+    "lint": "pnpm --filter @hookflow/web run typegen && eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "pnpm -r --workspace-concurrency=1 run test",

@@ -26,6 +26,32 @@ export interface ApiKey {
   createdAt: string;
 }
 
+export type Provider = 'paystack' | 'stripe' | 'generic';
+
+export interface Source {
+  id: string;
+  projectId: string;
+  name: string;
+  provider: Provider;
+  enabled: boolean;
+  url: string;
+  hasSigningSecret: boolean;
+  signatureHeader: string | null;
+  eventIdHeader: string | null;
+}
+
+export interface Destination {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+}
+
+export interface SourceDetails extends Source {
+  destinations: Destination[];
+  recentEvents: { id: string; eventType: string | null; receivedAt: string }[];
+}
+
 export interface Member {
   id: string;
   role: Role;
@@ -92,5 +118,19 @@ export const listProjects = cache((organizationId: string) =>
   get<Project[]>(`/api/v1/organizations/${organizationId}/projects`),
 );
 
+/** The project in the URL. */
+export async function getProject(organizationId: string, slug: string): Promise<Project> {
+  const project = (await listProjects(organizationId)).find((item) => item.slug === slug);
+  return project ?? notFound();
+}
+
 export const listApiKeys = (organizationId: string, projectId: string) =>
   get<ApiKey[]>(`/api/v1/organizations/${organizationId}/projects/${projectId}/api-keys`);
+
+export const listSources = (organizationId: string, projectId: string) =>
+  get<Source[]>(`/api/v1/organizations/${organizationId}/projects/${projectId}/sources`);
+
+export const getSource = (organizationId: string, sourceId: string) =>
+  get<SourceDetails>(
+    `/api/v1/organizations/${organizationId}/sources/${encodeURIComponent(sourceId)}`,
+  );

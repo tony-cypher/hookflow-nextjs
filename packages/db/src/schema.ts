@@ -120,6 +120,12 @@ export const sources = pgTable(
     name: text().notNull(),
     provider: provider().notNull(),
     ingestToken: text().notNull().unique('sources_ingest_token_key'),
+    /** Encrypted. Null until the customer adds it, and every request is rejected until then. */
+    signingSecret: text(),
+    /** Header that carries the signature. Only for generic sources; providers have a fixed one. */
+    signatureHeader: text(),
+    /** Header that carries a unique event id. Without one, identical bodies count as duplicates. */
+    eventIdHeader: text(),
     enabled: boolean().notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -133,6 +139,11 @@ export const sources = pgTable(
       columns: [t.organizationId, t.projectId],
       foreignColumns: [projects.organizationId, projects.id],
     }).onDelete('cascade'),
+    check(
+      'sources_generic_headers_check',
+      sql`case when ${t.provider} = 'generic' then ${t.signatureHeader} is not null
+        else ${t.signatureHeader} is null and ${t.eventIdHeader} is null end`,
+    ),
   ],
 );
 
@@ -172,7 +183,7 @@ export const events = pgTable(
     id: id(),
     organizationId: uuid().notNull(),
     sourceId: uuid().notNull(),
-    /** Provider's event id, or a hash of the body when it sends none. */
+    /** `id:` and the provider's event id, or `sha256:` and a hash of the body. */
     idempotencyKey: text().notNull(),
     eventType: text(),
     headers: jsonb().$type<Record<string, string>>().notNull(),

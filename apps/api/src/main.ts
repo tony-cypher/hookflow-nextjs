@@ -4,6 +4,7 @@ import { Redis } from 'ioredis';
 import { buildApp } from './app.ts';
 import { createAuth } from './auth.ts';
 import { createMailer } from './email.ts';
+import { createSecretBox } from './secret-box.ts';
 
 const config = loadConfig([
   'DATABASE_URL',
@@ -12,7 +13,9 @@ const config = loadConfig([
   'API_PORT',
   'LOG_LEVEL',
   'WEB_URL',
+  'INGEST_URL',
   'AUTH_SECRET',
+  'ENCRYPTION_KEY',
   'SMTP_URL',
   'EMAIL_FROM',
 ]);
@@ -31,6 +34,8 @@ const app = buildApp({
   db,
   auth,
   webUrl,
+  ingestUrl: new URL(config.INGEST_URL).origin,
+  secretBox: createSecretBox(config.ENCRYPTION_KEY),
   logLevel: config.LOG_LEVEL,
   checks: {
     postgres: () => db.execute('select 1'),

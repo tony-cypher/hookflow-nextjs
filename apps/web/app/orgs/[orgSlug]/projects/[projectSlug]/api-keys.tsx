@@ -3,7 +3,8 @@
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { ConfirmButton } from '@/components/confirm-button';
-import { buttonClass, ErrorMessage, Field, Form, Select, type Values } from '@/components/ui';
+import { CopyButton } from '@/components/copy-button';
+import { buttonClass, Field, Form, Select, type Values } from '@/components/ui';
 import { send } from '@/lib/send';
 import { useAction } from '@/lib/use-action';
 
@@ -34,26 +35,12 @@ export function CreateKeyForm({ url }: { url: string }) {
 }
 
 function NewKey({ value, onDone }: { value: string; onDone: () => void }) {
-  const [copied, setCopied] = useState(false);
-  const { run, error } = useAction();
-
-  const copy = () =>
-    run(async () => {
-      await navigator.clipboard.writeText(value).catch(() => {
-        throw new Error('Copying was blocked. Select the key and copy it yourself.');
-      });
-      setCopied(true);
-    });
-
   return (
     <div className="grid gap-3 rounded-md border border-neutral-300 p-4 text-sm dark:border-neutral-700">
       <p className="font-medium">Copy this key now. You won’t be able to see it again.</p>
       <code className="break-all">{value}</code>
-      <ErrorMessage>{error}</ErrorMessage>
-      <div className="flex gap-3">
-        <button type="button" className={buttonClass.primary} onClick={copy}>
-          {copied ? 'Copied' : 'Copy key'}
-        </button>
+      <div className="flex flex-wrap items-center gap-3">
+        <CopyButton value={value} label="Copy key" />
         <button type="button" className={buttonClass.secondary} onClick={onDone}>
           Done
         </button>

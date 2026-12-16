@@ -4,7 +4,11 @@ interface ApiError {
 }
 
 /** Calls the HookFlow API from the browser. Throws a message that can be shown to the user. */
-export async function send<T>(method: 'POST' | 'DELETE', url: string, body?: object): Promise<T> {
+export async function send<T>(
+  method: 'POST' | 'PATCH' | 'DELETE',
+  url: string,
+  body?: object,
+): Promise<T> {
   const response = await fetch(url, {
     method,
     ...(body && {

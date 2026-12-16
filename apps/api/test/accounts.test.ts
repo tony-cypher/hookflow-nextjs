@@ -1,125 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { apiKeys } from '@hookflow/db';
-import { createTestDatabase } from '@hookflow/db/testing';
-import type { FastifyInstance, InjectOptions } from 'fastify';
-import { afterAll, beforeAll, expect, test } from 'vitest';
-import { buildApp } from '../src/app.ts';
-import { createAuth } from '../src/auth.ts';
-import type { Email } from '../src/email.ts';
+import { expect, test } from 'vitest';
+import {
+  app,
+  Browser,
+  createProject,
+  database,
+  lastEmailTo,
+  linkIn,
+  log,
+  password,
+  useApi,
+  webUrl,
+  type Created,
+} from './support.ts';
 
-const webUrl = 'http://localhost:3000';
-const password = 'correct horse battery';
-const inbox: Email[] = [];
-const log: string[] = [];
-
-let database: Awaited<ReturnType<typeof createTestDatabase>>;
-let app: FastifyInstance;
-
-beforeAll(async () => {
-  database = await createTestDatabase();
-  const db = database.appDb;
-  const auth = createAuth({
-    db,
-    webUrl,
-    secret: 'test-secret-that-is-long-enough-to-use',
-    sendEmail: (email) => {
-      inbox.push(email);
-      return Promise.resolve();
-    },
-  });
-  app = buildApp({
-    db,
-    auth,
-    webUrl,
-    checks: {},
-    logLevel: 'info',
-    logStream: { write: (line) => void log.push(line) },
-  });
-});
-
-afterAll(async () => {
-  await app?.close();
-  await database?.drop();
-});
-
-/** Acts like one browser: sends its cookies and the web app's origin. */
-class Browser {
-  cookies = new Map<string, string>();
-  email = `${randomUUID()}@example.com`;
-
-  cookieHeader() {
-    return [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; ');
-  }
-
-  async send(method: 'GET' | 'POST' | 'DELETE', url: string, payload?: object) {
-    const options: InjectOptions = {
-      method,
-      url,
-      headers: {
-        origin: webUrl,
-        cookie: this.cookieHeader(),
-      },
-      ...(payload && { payload }),
-    };
-    const response = await app.inject(options);
-    for (const { name, value } of response.cookies) this.cookies.set(name, value);
-    return response;
-  }
-
-  async post<T>(url: string, payload: object): Promise<T> {
-    const response = await this.send('POST', url, payload);
-    if (response.statusCode >= 300) throw new Error(`${response.statusCode} ${response.body}`);
-    return response.json<T>();
-  }
-
-  async signUp() {
-    const { email } = this;
-    await this.post('/api/auth/sign-up/email', { name: 'Ada', email, password });
-    await this.send('GET', linkIn(lastEmailTo(email)));
-    return this;
-  }
-
-  async createOrganization() {
-    const slug = `acme-${randomUUID()}`;
-    const { id } = await this.post<{ id: string }>('/api/auth/organization/create', {
-      name: 'Acme',
-      slug,
-    });
-    return `/api/v1/organizations/${id}`;
-  }
-
-  /** Invites another browser's user and accepts as them. */
-  async addMember(organizationUrl: string, invitee: Browser, role: string) {
-    await this.post('/api/auth/organization/invite-member', {
-      organizationId: organizationUrl.split('/').at(-1),
-      email: invitee.email,
-      role,
-    });
-    const invitationId = linkIn(lastEmailTo(invitee.email)).split('/').at(-1);
-    await invitee.post('/api/auth/organization/accept-invitation', { invitationId });
-  }
-}
-
-function lastEmailTo(address: string): Email {
-  const email = inbox.findLast(({ to }) => to === address);
-  if (!email) throw new Error(`No email for ${address}`);
-  return email;
-}
-
-function linkIn({ text }: Email): string {
-  const link = /http\S+/.exec(text)?.[0];
-  if (!link) throw new Error('No link in email');
-  return link.replace(webUrl, '');
-}
-
-interface Created {
-  id: string;
-}
+useApi();
 
 async function createProjectWithKey(access: 'read' | 'write' = 'read') {
-  const owner = await new Browser().signUp();
-  const organizationUrl = await owner.createOrganization();
-  const project = await owner.post<Created>(`${organizationUrl}/projects`, { name: 'Shop' });
+  const { owner, organizationUrl, project } = await createProject();
   const keysUrl = `${organizationUrl}/projects/${project.id}/api-keys`;
   const key = await owner.post<Created & { key: string }>(keysUrl, { name: 'CI', access });
   return { owner, organizationUrl, project, keysUrl, key };
