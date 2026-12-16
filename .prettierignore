@@ -1,0 +1,5 @@
+pnpm-lock.yaml
+packages/db/migrations/
+.next/
+brief.md
+apps/web/AGENTS.md

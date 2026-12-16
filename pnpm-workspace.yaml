@@ -1,0 +1,14 @@
+packages:
+  - apps/*
+  - packages/*
+
+catalog:
+  '@types/node': ^24.19.5
+  # typescript-eslint does not support TypeScript 7 yet.
+  typescript: ~6.0.3
+  vitest: ^5.1.2
+
+# Install scripts stay blocked. Both packages ship prebuilt binaries and work without them.
+allowBuilds:
+  esbuild: false
+  msgpackr-extract: false
