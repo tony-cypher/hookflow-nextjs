@@ -4,7 +4,7 @@ Receives webhooks, stores them safely, and delivers them to your application wit
 
 HookFlow delivers **at least once**. Duplicates can happen, so receivers should handle the same event twice safely.
 
-**Status:** HookFlow receives, verifies and stores webhooks. It doesn't deliver them to your application yet.
+**Status:** HookFlow receives webhooks and delivers them with retries. Replaying an event isn't possible yet.
 
 ## Run it locally
 
@@ -26,13 +26,13 @@ pnpm dev
 
 ## Layout
 
-| Path              | Contents                                         |
-| ----------------- | ------------------------------------------------ |
-| `apps/api`        | HTTP API (Fastify)                               |
-| `apps/worker`     | Background jobs (BullMQ)                         |
-| `apps/web`        | Dashboard (Next.js)                              |
-| `packages/db`     | Database schema, migrations and client (Drizzle) |
-| `packages/config` | Environment variable validation                  |
+| Path              | Contents                                                     |
+| ----------------- | ------------------------------------------------------------ |
+| `apps/api`        | HTTP API (Fastify)                                           |
+| `apps/worker`     | Schedules and sends deliveries (BullMQ)                      |
+| `apps/web`        | Dashboard (Next.js)                                          |
+| `packages/db`     | Database schema, migrations and client (Drizzle)             |
+| `packages/config` | Environment variables, secret encryption, safe error logging |
 
 Node runs the backend TypeScript directly, so the backend has no build step.
 
@@ -59,7 +59,7 @@ Providers send webhooks to `/in/<token>` on the API. Each source has its own tok
 
 Paystack's older `X-Paystack-Signature` isn't supported, because checking it needs your Paystack secret key. Generate a webhook signing secret in the Paystack dashboard instead.
 
-Signing secrets are encrypted with `ENCRYPTION_KEY`. If you lose that key, every secret has to be entered again.
+Signing secrets are encrypted with `ENCRYPTION_KEY`. If you lose that key, every secret has to be replaced, and deliveries stop until then.
 
 To try a source with the local services running, set `SECRET` and `URL` to its signing secret and address:
 
@@ -68,6 +68,32 @@ BODY='{"event":"charge.success","data":{"id":1}}'; TIME=$(date +%s)
 SIGNATURE=$(printf '%s.%s' "$TIME" "$BODY" | openssl dgst -sha512 -hmac "$SECRET" | awk '{print $NF}')
 curl "$URL" -H "Paystack-Signature: t=$TIME,v1=whk_test:$SIGNATURE" -d "$BODY"
 ```
+
+## How webhooks are delivered
+
+Postgres decides what is sent and when. Redis only hands work to the workers, so losing its data loses no webhooks.
+
+1. The scheduler in `apps/worker` finds deliveries that are due, gives each a 5-minute lease and puts it in Redis.
+2. A worker sends the original body to the destination. An answer from 200 to 299 is a success. Anything else is a failure, including a redirect.
+3. After a failure, it tries again about 30 seconds, 2 minutes, 8 minutes, 32 minutes, 2 hours, 9 hours and 12 hours later. After 8 attempts the delivery is marked `dead`.
+4. If a worker crashes, the delivery is sent again. This is why duplicates can happen.
+
+Each destination gets at most 10 deliveries at once and each organization 50, so one slow endpoint can't hold up everyone else.
+
+In production, deliveries only go to public internet addresses. This stops customers from using HookFlow to reach private networks. `ALLOW_PRIVATE_DESTINATIONS=true` turns that protection off so you can test with `localhost`. Never set it in production.
+
+### Receiving deliveries in your application
+
+Requests are signed using the [Standard Webhooks](https://www.standardwebhooks.com) format, so you can check them with its libraries. Each destination has its own signing secret, shown on the source page.
+
+```js
+import { Webhook } from 'standardwebhooks';
+
+// rawBody is the body as text, before any JSON parsing. This throws if the signature is wrong.
+const event = new Webhook(process.env.HOOKFLOW_SECRET).verify(rawBody, request.headers);
+```
+
+`webhook-id` stays the same on every attempt. Save it, and skip events you have already handled.
 
 ## Common commands
 

@@ -1,6 +1,8 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
+import { useState } from 'react';
+import { CopyButton } from '@/components/copy-button';
 import { buttonClass, ErrorMessage, Field, Form } from '@/components/ui';
 import { send } from '@/lib/send';
 import { useAction } from '@/lib/use-action';
@@ -56,6 +58,38 @@ export function SigningSecretForm({ url, isSet }: { url: string; isSet: boolean 
         placeholder={isSet ? 'A secret is saved' : undefined}
       />
     </Form>
+  );
+}
+
+/** Fetches a destination's signing secret only when asked, so it isn't part of every page load. */
+export function ShowSecretButton({ url }: { url: string }) {
+  const [secret, setSecret] = useState<string>();
+  const { run, pending, error } = useAction();
+  if (secret) {
+    return (
+      <div className="flex flex-wrap items-center gap-3">
+        <code className="min-w-0 break-all">{secret}</code>
+        <CopyButton value={secret} label="Copy secret" />
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-center gap-3">
+      <button
+        type="button"
+        className="underline"
+        disabled={pending}
+        onClick={() =>
+          run(async () => {
+            const { signingSecret } = await send<{ signingSecret: string }>('GET', url);
+            setSecret(signingSecret);
+          })
+        }
+      >
+        Show signing secret
+      </button>
+      <ErrorMessage>{error}</ErrorMessage>
+    </div>
   );
 }
 

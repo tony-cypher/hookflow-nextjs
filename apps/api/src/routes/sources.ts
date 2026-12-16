@@ -1,11 +1,15 @@
 import { randomBytes } from 'node:crypto';
+import { generateSigningSecret, type SecretBox } from '@hookflow/config/secret-box';
 import {
   and,
   asc,
+  deliveries,
+  deliveryAttempts,
   desc,
   destinations,
   eq,
   events,
+  inArray,
   sources,
   withTenant,
   type Tx,
@@ -14,7 +18,6 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireMember, type AccessContext } from '../access.ts';
 import { HttpError, violates } from '../errors.ts';
-import type { SecretBox } from '../secret-box.ts';
 
 export interface SourceContext extends AccessContext {
   secretBox: SecretBox;
@@ -48,7 +51,7 @@ const sourceChanges = z.strictObject({
 
 const destinationBody = z.strictObject({
   name,
-  // Phase 4 also checks the address it resolves to, right before each delivery.
+  // The worker also refuses private addresses, right before each delivery.
   url: z
     .url()
     .max(2000)
@@ -124,20 +127,33 @@ export function sourceRoutes(app: FastifyInstance, context: SourceContext) {
   app.get(`${base}/sources/:sourceId`, async (request) => {
     const { organizationId } = await requireMember(context, request, 'sources:read');
     const { sourceId } = sourceParams.parse(request.params);
-    return withTenant(db, organizationId, async (tx) => ({
-      ...present(await findSource(tx, sourceId)),
-      destinations: await tx
+    return withTenant(db, organizationId, async (tx) => {
+      const source = await findSource(tx, sourceId);
+      const sourceDestinations = await tx
         .select(destinationColumns)
         .from(destinations)
         .where(eq(destinations.sourceId, sourceId))
-        .orderBy(asc(destinations.createdAt)),
-      recentEvents: await tx
+        .orderBy(asc(destinations.createdAt));
+      const recent = await tx
         .select({ id: events.id, eventType: events.eventType, receivedAt: events.receivedAt })
         .from(events)
         .where(and(eq(events.organizationId, organizationId), eq(events.sourceId, sourceId)))
         .orderBy(desc(events.receivedAt))
-        .limit(RECENT_EVENTS),
-    }));
+        .limit(RECENT_EVENTS);
+      const sent = await listDeliveries(
+        tx,
+        organizationId,
+        recent.map((event) => event.id),
+      );
+      return {
+        ...present(source),
+        destinations: sourceDestinations,
+        recentEvents: recent.map((event) => ({
+          ...event,
+          deliveries: sent.filter((delivery) => delivery.eventId === event.id),
+        })),
+      };
+    });
   });
 
   app.patch(`${base}/sources/:sourceId`, async (request) => {
@@ -169,14 +185,30 @@ export function sourceRoutes(app: FastifyInstance, context: SourceContext) {
     const { organizationId } = await requireMember(context, request, 'sources:write');
     const { sourceId } = sourceParams.parse(request.params);
     const body = destinationBody.parse(request.body);
+    const signingSecret = secretBox.encrypt(generateSigningSecret(), organizationId);
     const [destination] = await withTenant(db, organizationId, async (tx) => {
       await findSource(tx, sourceId);
       return tx
         .insert(destinations)
-        .values({ organizationId, sourceId, ...body })
+        .values({ organizationId, sourceId, signingSecret, ...body })
         .returning(destinationColumns);
     });
     return reply.code(201).send(destination);
+  });
+
+  /** The customer's app needs this one, to check that requests come from HookFlow. */
+  app.get(`${base}/destinations/:destinationId/signing-secret`, async (request, reply) => {
+    const { organizationId } = await requireMember(context, request, 'sources:write');
+    const { destinationId } = destinationParams.parse(request.params);
+    const [destination] = await withTenant(db, organizationId, (tx) =>
+      tx
+        .select({ signingSecret: destinations.signingSecret })
+        .from(destinations)
+        .where(eq(destinations.id, destinationId)),
+    );
+    if (!destination) throw new HttpError(404, 'Destination not found');
+    const signingSecret = secretBox.decrypt(destination.signingSecret, organizationId);
+    return reply.header('cache-control', 'no-store').send({ signingSecret });
   });
 
   app.patch(`${base}/destinations/:destinationId`, async (request) => {
@@ -193,6 +225,34 @@ export function sourceRoutes(app: FastifyInstance, context: SourceContext) {
     if (!destination) throw new HttpError(404, 'Destination not found');
     return destination;
   });
+}
+
+/** The deliveries of these events, each with the result of its latest finished attempt. */
+function listDeliveries(tx: Tx, organizationId: string, eventIds: string[]) {
+  return tx
+    .select({
+      id: deliveries.id,
+      eventId: deliveries.eventId,
+      destination: destinations.name,
+      status: deliveries.status,
+      attemptCount: deliveries.attemptCount,
+      nextAttemptAt: deliveries.nextAttemptAt,
+      statusCode: deliveryAttempts.statusCode,
+      error: deliveryAttempts.error,
+    })
+    .from(deliveries)
+    .innerJoin(destinations, eq(destinations.id, deliveries.destinationId))
+    .leftJoin(
+      deliveryAttempts,
+      and(
+        eq(deliveryAttempts.deliveryId, deliveries.id),
+        eq(deliveryAttempts.attemptNumber, deliveries.attemptCount),
+      ),
+    )
+    .where(
+      and(eq(deliveries.organizationId, organizationId), inArray(deliveries.eventId, eventIds)),
+    )
+    .orderBy(asc(deliveries.id));
 }
 
 async function findSource(tx: Tx, sourceId: string) {

@@ -11,12 +11,15 @@
   },
   "dependencies": {
     "@hookflow/config": "workspace:*",
+    "@hookflow/db": "workspace:*",
     "bullmq": "^6.7.0",
     "ioredis": "^6.2.0",
-    "pino": "^10.4.0"
+    "pino": "^10.4.0",
+    "undici": "^8.14.1"
   },
   "devDependencies": {
     "@types/node": "catalog:",
+    "standardwebhooks": "^1.4.2",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

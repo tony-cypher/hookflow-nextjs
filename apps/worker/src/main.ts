@@ -1,22 +1,86 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { loadConfig } from '@hookflow/config';
+import { describeError } from '@hookflow/config/describe-error';
+import { createSecretBox } from '@hookflow/config/secret-box';
+import { createOwnerDb } from '@hookflow/db';
 import { Redis } from 'ioredis';
 import { pino } from 'pino';
-import { createSystemWorker } from './worker.ts';
+import { deliver } from './deliver.ts';
+import { createPublisher, createWorker } from './queue.ts';
+import { publishDue } from './relay.ts';
+import { createSender } from './send.ts';
 
-const config = loadConfig(['REDIS_URL', 'LOG_LEVEL']);
-const log = pino({ level: config.LOG_LEVEL });
-// BullMQ needs unlimited retries, so workers wait out a Redis outage instead of crashing.
-const connection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
-const worker = createSystemWorker(connection);
+const IDLE_MS = 500;
+const BUSY_MS = 50;
+const AFTER_ERROR_MS = 5_000;
+
+const config = loadConfig([
+  'DATABASE_URL',
+  'REDIS_URL',
+  'ENCRYPTION_KEY',
+  'ALLOW_PRIVATE_DESTINATIONS',
+  'LOG_LEVEL',
+]);
+const log = pino({ level: config.LOG_LEVEL, serializers: { err: describeError } });
+const db = createOwnerDb(config.DATABASE_URL);
+const sender = createSender({ allowPrivate: config.ALLOW_PRIVATE_DESTINATIONS });
+const secretBox = createSecretBox(config.ENCRYPTION_KEY);
+
+// BullMQ needs unlimited retries here, so workers wait out a Redis outage instead of crashing.
+const workerRedis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
+// Publishing has to fail fast, because it holds a database transaction open.
+const publisherRedis = new Redis(config.REDIS_URL, {
+  enableOfflineQueue: false,
+  maxRetriesPerRequest: 1,
+});
+
+const worker = createWorker(workerRedis, async (job) => {
+  const outcome = await deliver({ db, secretBox, send: sender.send }, job);
+  log.info({ deliveryId: job.deliveryId, outcome }, 'Delivery attempt finished');
+});
+const { queue, publish } = createPublisher(publisherRedis);
 
 worker.on('ready', () => log.info('Worker ready'));
-worker.on('failed', (job, error) => log.error({ err: error, jobId: job?.id }, 'Job failed'));
-worker.on('error', (error) => log.warn({ err: error }, 'Worker connection problem'));
-connection.on('error', (error: Error) => log.warn({ err: error }, 'Redis connection problem'));
+worker.on('failed', (job, err) =>
+  log.error({ err, deliveryId: job?.data.deliveryId }, 'Delivery attempt could not be recorded'),
+);
+const logConnectionProblem = (err: Error) => log.warn({ err }, 'Queue connection problem');
+worker.on('error', logConnectionProblem);
+queue.on('error', logConnectionProblem);
+workerRedis.on('error', logConnectionProblem);
+publisherRedis.on('error', logConnectionProblem);
+if (config.ALLOW_PRIVATE_DESTINATIONS) {
+  log.warn('Deliveries may reach private addresses. Do not use this setting in production.');
+}
+
+const stop = new AbortController();
+
+async function relay() {
+  while (!stop.signal.aborted) {
+    let pause = IDLE_MS;
+    try {
+      if ((await publishDue(db, publish)) > 0) pause = BUSY_MS;
+    } catch (err) {
+      pause = AFTER_ERROR_MS;
+      log.error({ err }, 'Could not queue deliveries. Trying again.');
+    }
+    await sleep(pause, undefined, { signal: stop.signal }).catch(() => {});
+  }
+}
+const relaying = relay();
+
+async function shutdown() {
+  log.info('Finishing active deliveries before shutdown');
+  stop.abort();
+  await relaying;
+  await worker.close();
+  await queue.close();
+  await sender.close();
+  workerRedis.disconnect();
+  publisherRedis.disconnect();
+  await db.$client.end();
+}
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(signal, () => {
-    log.info('Finishing active jobs before shutdown');
-    void worker.close().then(() => connection.disconnect());
-  });
+  process.once(signal, () => void shutdown());
 }

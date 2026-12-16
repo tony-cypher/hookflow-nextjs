@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { expect, test } from 'vitest';
-import { createSecretBox } from '../src/secret-box.ts';
+import { createSecretBox } from '@hookflow/config/secret-box';
 import { verifyGeneric, verifyPaystack, verifyStripe } from '../src/signature.ts';
 
 const secret = 'whsec_test';

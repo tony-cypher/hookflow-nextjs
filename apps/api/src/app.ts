@@ -1,14 +1,15 @@
+import { describeError } from '@hookflow/config/describe-error';
 import type { Db } from '@hookflow/db';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import type { Auth } from './auth.ts';
-import { describeError, handleError } from './errors.ts';
+import { handleError } from './errors.ts';
 import { apiKeyRoutes } from './routes/api-keys.ts';
 import { authRoutes } from './routes/auth.ts';
 import { healthRoutes, type ReadinessChecks } from './routes/health.ts';
 import { ingestRoutes } from './routes/ingest.ts';
 import { projectRoutes } from './routes/projects.ts';
 import { sourceRoutes } from './routes/sources.ts';
-import type { SecretBox } from './secret-box.ts';
+import type { SecretBox } from '@hookflow/config/secret-box';
 
 export interface AppOptions {
   db: Db;

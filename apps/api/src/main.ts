@@ -4,7 +4,7 @@ import { Redis } from 'ioredis';
 import { buildApp } from './app.ts';
 import { createAuth } from './auth.ts';
 import { createMailer } from './email.ts';
-import { createSecretBox } from './secret-box.ts';
+import { createSecretBox } from '@hookflow/config/secret-box';
 
 const config = loadConfig([
   'DATABASE_URL',

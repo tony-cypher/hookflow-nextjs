@@ -2,9 +2,10 @@ import Link from 'next/link';
 import { CopyButton } from '@/components/copy-button';
 import { Empty, List, Title } from '@/components/ui';
 import { getOrganization, getSource, type SourceDetails } from '@/lib/api';
+import { deliveryStatus } from '@/lib/delivery-status';
 import { formatDateTime } from '@/lib/format';
 import { sourceStatus } from '@/lib/source-status';
-import { AddDestinationForm, PauseButton, SigningSecretForm } from './manage';
+import { AddDestinationForm, PauseButton, ShowSecretButton, SigningSecretForm } from './manage';
 
 export const metadata = { title: 'Source | HookFlow' };
 
@@ -60,18 +61,23 @@ export default async function SourcePage({
         {source.destinations.length > 0 ? (
           <List>
             {source.destinations.map(({ id, name, url, enabled }) => (
-              <li key={id} className="flex items-center justify-between gap-4 py-3 text-sm">
-                <span className="min-w-0">
-                  <span className="block truncate font-medium">
-                    {name}
-                    {!enabled && ' (paused)'}
+              <li key={id} className="grid gap-2 py-3 text-sm">
+                <div className="flex items-center justify-between gap-4">
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium">
+                      {name}
+                      {!enabled && ' (paused, new events are not sent here)'}
+                    </span>
+                    <span className="block truncate text-neutral-600 dark:text-neutral-400">
+                      {url}
+                    </span>
                   </span>
-                  <span className="block truncate text-neutral-600 dark:text-neutral-400">
-                    {url}
-                  </span>
-                </span>
+                  {canManage && (
+                    <PauseButton url={`${organizationUrl}/destinations/${id}`} enabled={enabled} />
+                  )}
+                </div>
                 {canManage && (
-                  <PauseButton url={`${organizationUrl}/destinations/${id}`} enabled={enabled} />
+                  <ShowSecretButton url={`${organizationUrl}/destinations/${id}/signing-secret`} />
                 )}
               </li>
             ))}
@@ -89,12 +95,26 @@ export default async function SourcePage({
         <h2 className="font-medium">Latest events</h2>
         {source.recentEvents.length > 0 ? (
           <List>
-            {source.recentEvents.map(({ id, eventType, receivedAt }) => (
-              <li key={id} className="flex flex-wrap justify-between gap-x-4 py-3 text-sm">
-                <span className="min-w-0 truncate font-medium">{eventType ?? 'Unknown type'}</span>
-                <time dateTime={receivedAt} className="text-neutral-600 dark:text-neutral-400">
-                  {formatDateTime(receivedAt)}
-                </time>
+            {source.recentEvents.map(({ id, eventType, receivedAt, deliveries }) => (
+              <li key={id} className="grid gap-1 py-3 text-sm">
+                <div className="flex flex-wrap justify-between gap-x-4">
+                  <span className="min-w-0 truncate font-medium">
+                    {eventType ?? 'Unknown type'}
+                  </span>
+                  <time dateTime={receivedAt} className="text-neutral-600 dark:text-neutral-400">
+                    {formatDateTime(receivedAt)}
+                  </time>
+                </div>
+                {deliveries.map((delivery) => (
+                  <p key={delivery.id} className="text-neutral-600 dark:text-neutral-400">
+                    {delivery.destination}: {deliveryStatus(delivery)}
+                  </p>
+                ))}
+                {deliveries.length === 0 && (
+                  <p className="text-neutral-600 dark:text-neutral-400">
+                    Not sent, because no destination was active.
+                  </p>
+                )}
               </li>
             ))}
           </List>

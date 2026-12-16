@@ -2,7 +2,7 @@ import { createAppDb } from '@hookflow/db';
 import { afterEach, expect, test, vi } from 'vitest';
 import { buildApp } from '../src/app.ts';
 import { createAuth } from '../src/auth.ts';
-import { createSecretBox } from '../src/secret-box.ts';
+import { createSecretBox } from '@hookflow/config/secret-box';
 
 afterEach(() => vi.restoreAllMocks());
 

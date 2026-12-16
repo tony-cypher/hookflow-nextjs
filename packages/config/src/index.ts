@@ -18,6 +18,11 @@ const variables = {
     .string()
     .regex(/^[A-Za-z0-9+/]{43}=$/)
     .transform((key) => Buffer.from(key, 'base64')),
+  /**
+   * Lets deliveries reach private addresses such as localhost. Only for development: in production
+   * it would let customers send requests into HookFlow's own network.
+   */
+  ALLOW_PRIVATE_DESTINATIONS: z.stringbool().default(false),
   SMTP_URL: z.url({ protocol: /^smtps?$/ }),
   EMAIL_FROM: z.string().min(3),
 };

@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { deliveries, eq, events, outbox, sources } from '@hookflow/db';
+import { deliveries, destinations, eq, events, outbox, sources } from '@hookflow/db';
 import { expect, test } from 'vitest';
 import {
   app,
@@ -183,6 +183,40 @@ test('the signing secret is encrypted and never shown or logged', async () => {
   await sendStripe(source, stripeEvent());
   expect(log.join('')).not.toContain(secret);
   expect(log.join('')).not.toContain(path(source));
+});
+
+test('only people who manage sources can see a destination signing secret', async () => {
+  const { owner, organizationUrl, sourceUrl, addDestination } = await createSource();
+  const created = await addDestination();
+  const { id } = created.json<Created>();
+  const secretUrl = `${organizationUrl}/destinations/${id}/signing-secret`;
+
+  const { signingSecret } = (await owner.send('GET', secretUrl)).json<{ signingSecret: string }>();
+  expect(signingSecret).toMatch(/^whsec_[A-Za-z0-9+/]{43}=$/);
+  const [row] = await database.ownerDb.select().from(destinations).where(eq(destinations.id, id));
+  expect(row?.signingSecret).toMatch(/^v1\./);
+  expect(created.body + (await owner.send('GET', sourceUrl)).body).not.toContain('whsec_');
+
+  const member = await new Browser().signUp();
+  await owner.addMember(organizationUrl, member, 'member');
+  expect((await member.send('GET', secretUrl)).statusCode).toBe(403);
+  const stranger = await new Browser().signUp();
+  const ownUrl = await stranger.createOrganization();
+  expect((await stranger.send('GET', secretUrl)).statusCode).toBe(404);
+  const viaOwnUrl = `${ownUrl}/destinations/${id}/signing-secret`;
+  expect((await stranger.send('GET', viaOwnUrl)).statusCode).toBe(404);
+});
+
+test('lists recent events with the state of their deliveries', async () => {
+  const { owner, sourceUrl, source, addDestination } = await createSource();
+  await sendStripe(source, stripeEvent());
+  await addDestination();
+  await sendStripe(source, stripeEvent());
+  const { recentEvents } = (await owner.send('GET', sourceUrl)).json<{ recentEvents: object[] }>();
+  expect(recentEvents).toMatchObject([
+    { deliveries: [{ destination: 'App', status: 'pending', attemptCount: 0, error: null }] },
+    { deliveries: [] },
+  ]);
 });
 
 test('refuses a payment provider secret key', async () => {

@@ -47,9 +47,27 @@ export interface Destination {
   enabled: boolean;
 }
 
+export interface Delivery {
+  id: string;
+  destination: string;
+  status: 'pending' | 'delivering' | 'delivered' | 'retrying' | 'dead';
+  attemptCount: number;
+  nextAttemptAt: string | null;
+  /** The result of the latest finished attempt. */
+  statusCode: number | null;
+  error: string | null;
+}
+
+export interface WebhookEvent {
+  id: string;
+  eventType: string | null;
+  receivedAt: string;
+  deliveries: Delivery[];
+}
+
 export interface SourceDetails extends Source {
   destinations: Destination[];
-  recentEvents: { id: string; eventType: string | null; receivedAt: string }[];
+  recentEvents: WebhookEvent[];
 }
 
 export interface Member {

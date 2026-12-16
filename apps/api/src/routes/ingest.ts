@@ -14,7 +14,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { HttpError } from '../errors.ts';
 import { describeEvent } from '../event.ts';
-import type { SecretBox } from '../secret-box.ts';
+import type { SecretBox } from '@hookflow/config/secret-box';
 import { verifyGeneric, verifyPaystack, verifyStripe } from '../signature.ts';
 
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -108,7 +108,7 @@ function saveEvent(db: Db, source: SourceRow, event: NewEvent): Promise<string |
       const created = await tx
         .insert(deliveries)
         .values(targets.map((target) => ({ organizationId, eventId: saved.id, ...target })))
-        .returning({ deliveryId: deliveries.id });
+        .returning({ deliveryId: deliveries.id, destinationId: deliveries.destinationId });
       await tx.insert(outbox).values(created.map((row) => ({ organizationId, ...row })));
     }
     return saved.id;

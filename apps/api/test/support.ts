@@ -5,7 +5,7 @@ import { afterAll, beforeAll } from 'vitest';
 import { buildApp } from '../src/app.ts';
 import { createAuth } from '../src/auth.ts';
 import type { Email } from '../src/email.ts';
-import { createSecretBox } from '../src/secret-box.ts';
+import { createSecretBox } from '@hookflow/config/secret-box';
 
 export const webUrl = 'http://localhost:3000';
 export const password = 'correct horse battery';

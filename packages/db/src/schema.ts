@@ -156,6 +156,8 @@ export const destinations = pgTable(
     sourceId: uuid().notNull(),
     name: text().notNull(),
     url: text().notNull(),
+    /** Encrypted. Signs what HookFlow sends, so the customer's app can check it is genuine. */
+    signingSecret: text().notNull(),
     enabled: boolean().notNull().default(true),
     maxAttempts: integer().notNull().default(8),
     timeoutMs: integer().notNull().default(10_000),
@@ -269,28 +271,42 @@ export const deliveryAttempts = pgTable(
 );
 
 /**
- * Deliveries waiting to be put on the Redis queue. Written in the same transaction as the event,
- * so a crash or a Redis outage can delay a delivery but never lose it.
+ * Deliveries that still have work to do, one row each. Written in the same transaction as the
+ * event, and deleted once the delivery succeeds or is given up.
+ *
+ * Postgres holds the schedule and Redis only hands out work. A row sent to Redis is leased: if no
+ * result arrives before the lease ends, because a worker crashed or Redis lost its data, the row
+ * is sent again. So a failure can delay a delivery or repeat it, but not lose it.
  */
 export const outbox = pgTable(
   'outbox',
   {
     id: bigint({ mode: 'bigint' }).primaryKey().generatedAlwaysAsIdentity(),
     organizationId: uuid().notNull(),
-    deliveryId: uuid().notNull(),
+    deliveryId: uuid().notNull().unique('outbox_delivery_key'),
+    /** Copied from the delivery, to limit how much each destination gets at once. */
+    destinationId: uuid().notNull(),
     createdAt: createdAt(),
+    /** When to make the next attempt. */
+    availableAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+    /** Set while a worker has the delivery. Only the holder of the current lease may finish it. */
+    leaseId: uuid(),
     publishedAt: timestamp({ withTimezone: true }),
   },
   (t) => [
     tenantIsolation(),
-    index('outbox_unpublished_idx')
-      .on(t.id)
+    index('outbox_due_idx')
+      .on(t.destinationId, t.availableAt, t.id)
       .where(sql`${t.publishedAt} is null`),
-    index('outbox_delivery_idx').on(t.organizationId, t.deliveryId),
+    index('outbox_leased_idx')
+      .on(t.destinationId, t.publishedAt)
+      .where(sql`${t.publishedAt} is not null`),
+    index('outbox_org_delivery_idx').on(t.organizationId, t.deliveryId),
     foreignKey({
       name: 'outbox_delivery_fk',
       columns: [t.organizationId, t.deliveryId],
       foreignColumns: [deliveries.organizationId, deliveries.id],
     }).onDelete('cascade'),
+    check('outbox_lease_check', sql`(${t.leaseId} is null) = (${t.publishedAt} is null)`),
   ],
 );

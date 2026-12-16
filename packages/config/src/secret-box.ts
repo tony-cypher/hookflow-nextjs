@@ -33,3 +33,6 @@ export function createSecretBox(key: Buffer): SecretBox {
     },
   };
 }
+
+/** A new secret in the Standard Webhooks format: https://www.standardwebhooks.com */
+export const generateSigningSecret = () => `whsec_${randomBytes(32).toString('base64')}`;

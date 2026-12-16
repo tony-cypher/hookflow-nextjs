@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./slug": "./src/slug.ts"
+    "./slug": "./src/slug.ts",
+    "./secret-box": "./src/secret-box.ts",
+    "./describe-error": "./src/describe-error.ts"
   },
   "scripts": {
     "typecheck": "tsc",

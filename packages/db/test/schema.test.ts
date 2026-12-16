@@ -47,7 +47,13 @@ async function createTenant() {
   const destination = await insertOne(
     db
       .insert(t.destinations)
-      .values({ organizationId, sourceId: source.id, name: 'App', url: 'https://example.com' })
+      .values({
+        organizationId,
+        sourceId: source.id,
+        name: 'App',
+        url: 'https://example.com',
+        signingSecret: 'encrypted',
+      })
       .returning(),
   );
   return { organizationId, project, source, destination };
@@ -137,9 +143,11 @@ test('saves the event, delivery and outbox row together or not at all', async ()
         })
         .returning(),
     );
-    await tx
-      .insert(t.outbox)
-      .values({ organizationId: tenant.organizationId, deliveryId: delivery.id });
+    await tx.insert(t.outbox).values({
+      organizationId: tenant.organizationId,
+      deliveryId: delivery.id,
+      destinationId: tenant.destination.id,
+    });
     throw new Error('crash before commit');
   });
   await expect(ingest).rejects.toThrow('crash before commit');
