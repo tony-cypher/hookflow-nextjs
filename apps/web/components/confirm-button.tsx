@@ -5,14 +5,18 @@ import { useState } from 'react';
 import { useAction } from '@/lib/use-action';
 import { buttonClass, ErrorMessage } from './ui';
 
-/** A destructive action that needs a second click. Refreshes the page when done. */
+/** An action that needs a second click, because it deletes something or has a wide effect. Refreshes the page when done. */
 export function ConfirmButton({
   label,
   confirmLabel,
+  cancelLabel = 'Keep',
+  tone = 'danger',
   action,
 }: {
   label: string;
   confirmLabel: string;
+  cancelLabel?: string;
+  tone?: 'danger' | 'secondary';
   action: () => Promise<unknown>;
 }) {
   const router = useRouter();
@@ -21,7 +25,7 @@ export function ConfirmButton({
 
   if (!asking) {
     return (
-      <button type="button" className={buttonClass.danger} onClick={() => setAsking(true)}>
+      <button type="button" className={buttonClass[tone]} onClick={() => setAsking(true)}>
         {label}
       </button>
     );
@@ -30,15 +34,16 @@ export function ConfirmButton({
     <span className="flex items-center gap-2">
       <ErrorMessage>{error}</ErrorMessage>
       <button type="button" className={buttonClass.secondary} onClick={() => setAsking(false)}>
-        Keep
+        {cancelLabel}
       </button>
       <button
         type="button"
-        className={buttonClass.danger}
+        className={tone === 'danger' ? buttonClass.danger : buttonClass.primary}
         disabled={pending}
         onClick={() =>
           run(async () => {
             await action();
+            setAsking(false);
             router.refresh();
           })
         }

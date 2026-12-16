@@ -5,6 +5,7 @@ import type { Auth } from './auth.ts';
 import { handleError } from './errors.ts';
 import { apiKeyRoutes } from './routes/api-keys.ts';
 import { authRoutes } from './routes/auth.ts';
+import { eventRoutes } from './routes/events.ts';
 import { healthRoutes, type ReadinessChecks } from './routes/health.ts';
 import { ingestRoutes } from './routes/ingest.ts';
 import { projectRoutes } from './routes/projects.ts';
@@ -45,6 +46,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
   projectRoutes(app, { auth, db, webUrl });
   apiKeyRoutes(app, { auth, db, webUrl });
   sourceRoutes(app, { auth, db, webUrl, ingestUrl, secretBox });
+  eventRoutes(app, { auth, db, webUrl });
   ingestRoutes(app, { db, secretBox });
   return app;
 }

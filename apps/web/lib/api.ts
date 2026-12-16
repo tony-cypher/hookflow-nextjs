@@ -2,6 +2,7 @@ import 'server-only';
 import { cookies } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
 import { cache } from 'react';
+import { toQuery } from './query';
 
 const apiUrl = process.env.API_URL ?? 'http://localhost:4000';
 
@@ -58,16 +59,52 @@ export interface Delivery {
   error: string | null;
 }
 
-export interface WebhookEvent {
+export interface EventSummary {
   id: string;
   eventType: string | null;
   receivedAt: string;
+  source: { id: string; name: string };
+  /** The newest delivery to each destination. */
   deliveries: Delivery[];
+}
+
+export interface EventPage {
+  events: EventSummary[];
+  nextBefore: string | null;
+  /** The dead letter queue. Deliveries to paused destinations cannot be replayed. */
+  failedDeliveries: { total: number; replayable: number };
+}
+
+export interface Attempt {
+  attemptNumber: number;
+  statusCode: number | null;
+  error: string | null;
+  responseBody: string | null;
+  durationMs: number;
+  startedAt: string;
+}
+
+export interface DeliveryDetails extends Pick<
+  Delivery,
+  'id' | 'status' | 'attemptCount' | 'nextAttemptAt'
+> {
+  trigger: 'ingest' | 'replay';
+  createdAt: string;
+  /** Newest first. */
+  attempts: Attempt[];
+}
+
+export interface EventDetails extends Pick<EventSummary, 'id' | 'eventType' | 'receivedAt'> {
+  source: { id: string; name: string; projectId: string };
+  headers: Record<string, string>;
+  /** At most the first 64 KB. Null when it is not text. */
+  body: string | null;
+  bodyBytes: number;
+  destinations: (Destination & { /** Newest first. */ deliveries: DeliveryDetails[] })[];
 }
 
 export interface SourceDetails extends Source {
   destinations: Destination[];
-  recentEvents: WebhookEvent[];
 }
 
 export interface Member {
@@ -94,7 +131,8 @@ async function get<T>(path: string): Promise<T> {
     headers: { cookie: (await cookies()).toString() },
   });
   if (response.status === 401) redirect('/sign-in');
-  if (response.status === 404) notFound();
+  // 400 means the URL contains something that cannot be an ID.
+  if (response.status === 404 || response.status === 400) notFound();
   if (!response.ok) throw new Error(`GET ${path} failed with ${response.status}`);
   return (await response.json()) as T;
 }
@@ -151,4 +189,22 @@ export const listSources = (organizationId: string, projectId: string) =>
 export const getSource = (organizationId: string, sourceId: string) =>
   get<SourceDetails>(
     `/api/v1/organizations/${organizationId}/sources/${encodeURIComponent(sourceId)}`,
+  );
+
+export interface EventFilters {
+  status?: string | undefined;
+  sourceId?: string | undefined;
+  q?: string | undefined;
+  before?: string | undefined;
+  limit?: string | undefined;
+}
+
+export const listEvents = (organizationId: string, projectId: string, filters: EventFilters) =>
+  get<EventPage>(
+    `/api/v1/organizations/${organizationId}/projects/${projectId}/events${toQuery(filters)}`,
+  );
+
+export const getEvent = (organizationId: string, eventId: string) =>
+  get<EventDetails>(
+    `/api/v1/organizations/${organizationId}/events/${encodeURIComponent(eventId)}`,
   );

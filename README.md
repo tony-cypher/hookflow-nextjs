@@ -4,7 +4,7 @@ Receives webhooks, stores them safely, and delivers them to your application wit
 
 HookFlow delivers **at least once**. Duplicates can happen, so receivers should handle the same event twice safely.
 
-**Status:** HookFlow receives webhooks and delivers them with retries. Replaying an event isn't possible yet.
+**Status:** The core works: HookFlow receives, stores, delivers, retries and replays webhooks. It isn't ready for production yet.
 
 ## Run it locally
 
@@ -93,7 +93,17 @@ import { Webhook } from 'standardwebhooks';
 const event = new Webhook(process.env.HOOKFLOW_SECRET).verify(rawBody, request.headers);
 ```
 
-`webhook-id` stays the same on every attempt. Save it, and skip events you have already handled.
+`webhook-id` stays the same on every attempt. Save it once you have handled the event, and skip IDs you have already saved.
+
+## Failed events and replay
+
+The **Events** page of a project lists everything it received. The **Failed** filter is the dead letter queue: deliveries that used up all their attempts.
+
+- **Send again** creates a new delivery with its own retries. The failed one stays in the history.
+- **Retry now** brings a planned retry forward.
+- Only one delivery per event and destination can be unfinished. A database index enforces this, so a double click can't send an event twice.
+- A replay has the same `webhook-id` as the original, so save that ID only after your code has handled the event. Otherwise it would skip the replay.
+- Members can see events. Only owners and admins can replay them.
 
 ## Common commands
 

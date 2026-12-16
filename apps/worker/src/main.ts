@@ -12,6 +12,8 @@ import { createSender } from './send.ts';
 
 const IDLE_MS = 500;
 const BUSY_MS = 50;
+/** Longer than most requests, so freed slots are refilled quickly while there is a backlog. */
+const STAY_BUSY_MS = 2_000;
 const AFTER_ERROR_MS = 5_000;
 
 const config = loadConfig([
@@ -56,10 +58,12 @@ if (config.ALLOW_PRIVATE_DESTINATIONS) {
 const stop = new AbortController();
 
 async function relay() {
+  let lastPublished = -Infinity;
   while (!stop.signal.aborted) {
     let pause = IDLE_MS;
     try {
-      if ((await publishDue(db, publish)) > 0) pause = BUSY_MS;
+      if ((await publishDue(db, publish)) > 0) lastPublished = performance.now();
+      if (performance.now() - lastPublished < STAY_BUSY_MS) pause = BUSY_MS;
     } catch (err) {
       pause = AFTER_ERROR_MS;
       log.error({ err }, 'Could not queue deliveries. Trying again.');

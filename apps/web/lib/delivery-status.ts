@@ -1,7 +1,7 @@
 import type { Delivery } from './api';
 import { formatDateTime } from './format';
 
-export function deliveryStatus(delivery: Delivery): string {
+export function deliveryStatus(delivery: Omit<Delivery, 'id' | 'destination'>): string {
   const { status, attemptCount, nextAttemptAt, statusCode, error } = delivery;
   const reason = statusCode === null ? error : `Answered with HTTP ${statusCode}`;
   const because = reason ? ` ${reason}.` : '';

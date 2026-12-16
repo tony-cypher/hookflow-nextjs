@@ -1,19 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { generateSigningSecret, type SecretBox } from '@hookflow/config/secret-box';
-import {
-  and,
-  asc,
-  deliveries,
-  deliveryAttempts,
-  desc,
-  destinations,
-  eq,
-  events,
-  inArray,
-  sources,
-  withTenant,
-  type Tx,
-} from '@hookflow/db';
+import { asc, destinations, eq, sources, withTenant, type Tx } from '@hookflow/db';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireMember, type AccessContext } from '../access.ts';
@@ -23,8 +10,6 @@ export interface SourceContext extends AccessContext {
   secretBox: SecretBox;
   ingestUrl: string;
 }
-
-const RECENT_EVENTS = 20;
 
 const name = z.string().trim().min(1).max(60);
 const headerName = z
@@ -134,25 +119,7 @@ export function sourceRoutes(app: FastifyInstance, context: SourceContext) {
         .from(destinations)
         .where(eq(destinations.sourceId, sourceId))
         .orderBy(asc(destinations.createdAt));
-      const recent = await tx
-        .select({ id: events.id, eventType: events.eventType, receivedAt: events.receivedAt })
-        .from(events)
-        .where(and(eq(events.organizationId, organizationId), eq(events.sourceId, sourceId)))
-        .orderBy(desc(events.receivedAt))
-        .limit(RECENT_EVENTS);
-      const sent = await listDeliveries(
-        tx,
-        organizationId,
-        recent.map((event) => event.id),
-      );
-      return {
-        ...present(source),
-        destinations: sourceDestinations,
-        recentEvents: recent.map((event) => ({
-          ...event,
-          deliveries: sent.filter((delivery) => delivery.eventId === event.id),
-        })),
-      };
+      return { ...present(source), destinations: sourceDestinations };
     });
   });
 
@@ -225,34 +192,6 @@ export function sourceRoutes(app: FastifyInstance, context: SourceContext) {
     if (!destination) throw new HttpError(404, 'Destination not found');
     return destination;
   });
-}
-
-/** The deliveries of these events, each with the result of its latest finished attempt. */
-function listDeliveries(tx: Tx, organizationId: string, eventIds: string[]) {
-  return tx
-    .select({
-      id: deliveries.id,
-      eventId: deliveries.eventId,
-      destination: destinations.name,
-      status: deliveries.status,
-      attemptCount: deliveries.attemptCount,
-      nextAttemptAt: deliveries.nextAttemptAt,
-      statusCode: deliveryAttempts.statusCode,
-      error: deliveryAttempts.error,
-    })
-    .from(deliveries)
-    .innerJoin(destinations, eq(destinations.id, deliveries.destinationId))
-    .leftJoin(
-      deliveryAttempts,
-      and(
-        eq(deliveryAttempts.deliveryId, deliveries.id),
-        eq(deliveryAttempts.attemptNumber, deliveries.attemptCount),
-      ),
-    )
-    .where(
-      and(eq(deliveries.organizationId, organizationId), inArray(deliveries.eventId, eventIds)),
-    )
-    .orderBy(asc(deliveries.id));
 }
 
 async function findSource(tx: Tx, sourceId: string) {

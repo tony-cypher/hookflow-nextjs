@@ -227,6 +227,10 @@ export const deliveries = pgTable(
     uniqueIndex('deliveries_one_per_ingest_key')
       .on(t.eventId, t.destinationId)
       .where(sql`${t.trigger} = 'ingest'`),
+    // Stops a double click on replay from sending an event twice.
+    uniqueIndex('deliveries_one_unfinished_key')
+      .on(t.eventId, t.destinationId)
+      .where(sql`${t.status} not in ('delivered', 'dead')`),
     index('deliveries_event_idx').on(t.organizationId, t.eventId),
     index('deliveries_destination_idx').on(t.organizationId, t.destinationId),
     index('deliveries_status_idx').on(t.organizationId, t.status, t.createdAt),

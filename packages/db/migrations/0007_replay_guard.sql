@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "deliveries_one_unfinished_key" ON "deliveries" USING btree ("event_id","destination_id") WHERE "deliveries"."status" not in ('delivered', 'dead');

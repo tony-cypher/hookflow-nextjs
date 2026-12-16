@@ -110,7 +110,7 @@ test("rejects rows that point at another tenant's data", async () => {
   ).rejects.toMatchObject(violates('deliveries_destination_fk'));
 });
 
-test('allows one ingest delivery per destination and any number of replays', async () => {
+test('allows one ingest delivery and one unfinished delivery per destination', async () => {
   const tenant = await createTenant();
   const event = await insertOne(db.insert(t.events).values(newEvent(tenant)).returning());
   const delivery = {
@@ -118,14 +118,22 @@ test('allows one ingest delivery per destination and any number of replays', asy
     eventId: event.id,
     destinationId: tenant.destination.id,
   };
-  await db.insert(t.deliveries).values(delivery);
-  await expect(db.insert(t.deliveries).values(delivery)).rejects.toMatchObject(
-    violates('deliveries_one_per_ingest_key'),
-  );
+  const replay = { ...delivery, trigger: 'replay' as const };
+  await db.insert(t.deliveries).values({ ...delivery, status: 'dead' });
+  await expect(
+    db.insert(t.deliveries).values({ ...delivery, status: 'dead' }),
+  ).rejects.toMatchObject(violates('deliveries_one_per_ingest_key'));
+
   await db.insert(t.deliveries).values([
-    { ...delivery, trigger: 'replay' },
-    { ...delivery, trigger: 'replay' },
+    { ...replay, status: 'dead' },
+    { ...replay, status: 'delivered' },
+    { ...replay, status: 'pending' },
   ]);
+  for (const status of ['pending', 'delivering', 'retrying'] as const) {
+    await expect(db.insert(t.deliveries).values({ ...replay, status })).rejects.toMatchObject(
+      violates('deliveries_one_unfinished_key'),
+    );
+  }
 });
 
 test('saves the event, delivery and outbox row together or not at all', async () => {

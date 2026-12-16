@@ -207,18 +207,6 @@ test('only people who manage sources can see a destination signing secret', asyn
   expect((await stranger.send('GET', viaOwnUrl)).statusCode).toBe(404);
 });
 
-test('lists recent events with the state of their deliveries', async () => {
-  const { owner, sourceUrl, source, addDestination } = await createSource();
-  await sendStripe(source, stripeEvent());
-  await addDestination();
-  await sendStripe(source, stripeEvent());
-  const { recentEvents } = (await owner.send('GET', sourceUrl)).json<{ recentEvents: object[] }>();
-  expect(recentEvents).toMatchObject([
-    { deliveries: [{ destination: 'App', status: 'pending', attemptCount: 0, error: null }] },
-    { deliveries: [] },
-  ]);
-});
-
 test('refuses a payment provider secret key', async () => {
   const { patch } = await createSource({ provider: 'paystack', name: 'Paystack' });
   const response = await patch({ signingSecret: 'sk_live_not_a_signing_secret' });

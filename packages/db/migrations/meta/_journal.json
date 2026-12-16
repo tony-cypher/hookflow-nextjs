@@ -50,6 +50,13 @@
       "when": 1797435047855,
       "tag": "0006_delivery_scheduling",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797436356040,
+      "tag": "0007_replay_guard",
+      "breakpoints": true
     }
   ]
 }

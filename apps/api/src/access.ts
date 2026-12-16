@@ -6,7 +6,8 @@ import { hashApiKey } from './api-key.ts';
 import type { Auth } from './auth.ts';
 import { HttpError } from './errors.ts';
 
-type Permission = `${'projects' | 'api-keys' | 'sources'}:${'read' | 'write'}`;
+type Permission =
+  `${'projects' | 'api-keys' | 'sources'}:${'read' | 'write'}` | 'events:read' | 'events:replay';
 type Role = (typeof members.$inferSelect)['role'];
 
 const everything: Permission[] = [
@@ -16,13 +17,15 @@ const everything: Permission[] = [
   'api-keys:write',
   'sources:read',
   'sources:write',
+  'events:read',
+  'events:replay',
 ];
 
 // Owners differ from admins only in organization settings, which Better Auth enforces.
 const permissions: Record<Role, Permission[]> = {
   owner: everything,
   admin: everything,
-  member: ['projects:read', 'api-keys:read', 'sources:read'],
+  member: ['projects:read', 'api-keys:read', 'sources:read', 'events:read'],
 };
 
 export interface AccessContext {

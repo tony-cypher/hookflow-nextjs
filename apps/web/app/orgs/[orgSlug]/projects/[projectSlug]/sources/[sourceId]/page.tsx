@@ -1,9 +1,8 @@
 import Link from 'next/link';
 import { CopyButton } from '@/components/copy-button';
+import { EventList } from '@/components/event-list';
 import { Empty, List, Title } from '@/components/ui';
-import { getOrganization, getSource, type SourceDetails } from '@/lib/api';
-import { deliveryStatus } from '@/lib/delivery-status';
-import { formatDateTime } from '@/lib/format';
+import { getOrganization, getSource, listEvents, type SourceDetails } from '@/lib/api';
 import { sourceStatus } from '@/lib/source-status';
 import { AddDestinationForm, PauseButton, ShowSecretButton, SigningSecretForm } from './manage';
 
@@ -22,15 +21,17 @@ export default async function SourcePage({
   const { orgSlug, projectSlug, sourceId } = await params;
   const { id: organizationId, canManage } = await getOrganization(orgSlug);
   const source = await getSource(organizationId, sourceId);
+  const { events } = await listEvents(organizationId, source.projectId, {
+    sourceId: source.id,
+    limit: '10',
+  });
+  const projectPath = `/orgs/${orgSlug}/projects/${projectSlug}`;
   const organizationUrl = `/api/v1/organizations/${organizationId}`;
   const sourceUrl = `${organizationUrl}/sources/${source.id}`;
 
   return (
     <>
       <div className="grid gap-1">
-        <Link href={`/orgs/${orgSlug}/projects/${projectSlug}`} className="text-sm underline">
-          Back to project
-        </Link>
         <div className="flex items-center justify-between gap-4">
           <Title>{source.name}</Title>
           {canManage && <PauseButton url={sourceUrl} enabled={source.enabled} />}
@@ -93,31 +94,16 @@ export default async function SourcePage({
 
       <section className="grid gap-4">
         <h2 className="font-medium">Latest events</h2>
-        {source.recentEvents.length > 0 ? (
-          <List>
-            {source.recentEvents.map(({ id, eventType, receivedAt, deliveries }) => (
-              <li key={id} className="grid gap-1 py-3 text-sm">
-                <div className="flex flex-wrap justify-between gap-x-4">
-                  <span className="min-w-0 truncate font-medium">
-                    {eventType ?? 'Unknown type'}
-                  </span>
-                  <time dateTime={receivedAt} className="text-neutral-600 dark:text-neutral-400">
-                    {formatDateTime(receivedAt)}
-                  </time>
-                </div>
-                {deliveries.map((delivery) => (
-                  <p key={delivery.id} className="text-neutral-600 dark:text-neutral-400">
-                    {delivery.destination}: {deliveryStatus(delivery)}
-                  </p>
-                ))}
-                {deliveries.length === 0 && (
-                  <p className="text-neutral-600 dark:text-neutral-400">
-                    Not sent, because no destination was active.
-                  </p>
-                )}
-              </li>
-            ))}
-          </List>
+        {events.length > 0 ? (
+          <>
+            <EventList events={events} projectPath={projectPath} />
+            <Link
+              href={`${projectPath}/events?source=${source.id}`}
+              className="justify-self-start text-sm underline"
+            >
+              All events from this source
+            </Link>
+          </>
         ) : (
           <Empty>Nothing received yet.</Empty>
         )}
