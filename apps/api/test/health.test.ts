@@ -1,10 +1,13 @@
 import { afterEach, expect, test } from 'vitest';
-import type { FastifyInstance } from 'fastify';
-import { buildApp, type ReadinessChecks } from '../src/app.ts';
+import Fastify, { type FastifyInstance } from 'fastify';
+import { healthRoutes, type ReadinessChecks } from '../src/routes/health.ts';
 
 let app: FastifyInstance;
-const start = (checks: ReadinessChecks) =>
-  (app = buildApp({ checks, logLevel: 'silent', checkTimeoutMs: 20 }));
+const start = (checks: ReadinessChecks) => {
+  app = Fastify();
+  healthRoutes(app, checks, 20);
+  return app;
+};
 
 afterEach(() => app.close());
 

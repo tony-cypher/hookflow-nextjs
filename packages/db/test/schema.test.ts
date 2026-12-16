@@ -1,37 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import pg from 'pg';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import * as t from '../src/index.ts';
+import { createTestDatabase } from '../src/testing.ts';
 
-// Needs Postgres: run `pnpm services:up` first. Uses a temporary database, never your dev data.
-const serverUrl =
-  process.env.DATABASE_URL ?? 'postgres://hookflow:hookflow@localhost:5433/hookflow';
-const testDatabase = `hookflow_test_${randomUUID().replaceAll('-', '')}`;
-
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let db: t.Db;
 
-async function onServer(statement: string) {
-  const client = new pg.Client({ connectionString: serverUrl });
-  await client.connect();
-  try {
-    await client.query(statement);
-  } finally {
-    await client.end();
-  }
-}
-
 beforeAll(async () => {
-  await onServer(`create database ${testDatabase}`);
-  const url = new URL(serverUrl);
-  url.pathname = `/${testDatabase}`;
-  db = t.createDb(url.href);
-  await t.runMigrations(db);
+  database = await createTestDatabase();
+  db = database.ownerDb;
 });
 
-afterAll(async () => {
-  await db?.$client.end();
-  await onServer(`drop database if exists ${testDatabase}`);
-});
+afterAll(() => database?.drop());
 
 /** Drizzle wraps Postgres errors, so the constraint name is on the cause. */
 const violates = (constraint: string) => ({ cause: { constraint } });
@@ -69,7 +50,7 @@ async function createTenant() {
       .values({ organizationId, sourceId: source.id, name: 'App', url: 'https://example.com' })
       .returning(),
   );
-  return { organizationId, source, destination };
+  return { organizationId, project, source, destination };
 }
 
 type Tenant = Awaited<ReturnType<typeof createTenant>>;
@@ -167,4 +148,50 @@ test('saves the event, delivery and outbox row together or not at all', async ()
     event.idempotencyKey,
   ]);
   expect(rowCount).toBe(0);
+});
+
+test('the app role sees and changes only the current organization', async () => {
+  const { appDb } = database;
+  const [a, b] = [await createTenant(), await createTenant()];
+  const idsFor = (organizationId: string) =>
+    t.withTenant(appDb, organizationId, async (tx) =>
+      (await tx.select({ id: t.projects.id }).from(t.projects)).map(({ id }) => id),
+    );
+  expect(await idsFor(a.organizationId)).toEqual([a.project.id]);
+  expect(await idsFor(b.organizationId)).toEqual([b.project.id]);
+
+  await t.withTenant(appDb, a.organizationId, async (tx) => {
+    const changed = await tx
+      .update(t.projects)
+      .set({ name: 'Hijacked' })
+      .where(eq(t.projects.id, b.project.id))
+      .returning();
+    expect(changed).toEqual([]);
+  });
+  await expect(
+    t.withTenant(appDb, a.organizationId, (tx) =>
+      tx
+        .insert(t.projects)
+        .values({ organizationId: b.organizationId, name: 'Planted', slug: 'planted' }),
+    ),
+  ).rejects.toMatchObject({ cause: { code: '42501' } });
+});
+
+test('the app role sees nothing without an organization, even on a reused connection', async () => {
+  const { appDb } = database;
+  const { organizationId } = await createTenant();
+  await t.withTenant(appDb, organizationId, (tx) => tx.select().from(t.projects));
+  expect(await appDb.select().from(t.projects)).toEqual([]);
+});
+
+test('every tenant table has row-level security', async () => {
+  const { rows } = await db.execute<{ name: string }>(sql`
+    select c.relname as name
+    from pg_class c
+    join pg_attribute a on a.attrelid = c.oid and a.attname = 'organization_id'
+    where c.relkind = 'r' and c.relnamespace = 'public'::regnamespace
+      and not (c.relrowsecurity and exists (select from pg_policy p where p.polrelid = c.oid))
+    order by 1`);
+  // Better Auth reads these before the organization is known. See auth-schema.ts.
+  expect(rows.map(({ name }) => name)).toEqual(['invitations', 'members']);
 });

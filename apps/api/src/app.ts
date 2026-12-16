@@ -1,53 +1,40 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-
-export type ReadinessChecks = Record<string, () => Promise<unknown>>;
+import type { Db } from '@hookflow/db';
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import type { Auth } from './auth.ts';
+import { handleError } from './errors.ts';
+import { apiKeyRoutes } from './routes/api-keys.ts';
+import { authRoutes } from './routes/auth.ts';
+import { healthRoutes, type ReadinessChecks } from './routes/health.ts';
+import { projectRoutes } from './routes/projects.ts';
 
 export interface AppOptions {
+  db: Db;
+  auth: Auth;
+  webUrl: string;
   checks: ReadinessChecks;
   logLevel: string;
-  checkTimeoutMs?: number;
+  logStream?: { write(line: string): void };
 }
 
-export function buildApp({
-  checks,
-  logLevel,
-  checkTimeoutMs = 2_000,
-}: AppOptions): FastifyInstance {
-  const app = Fastify({ logger: { level: logLevel } });
-
-  // Liveness: the process is up. Must not touch dependencies, or an outage restarts the API.
-  app.get('/health/live', () => ({ status: 'ok' }));
-
-  // Readiness: the process can do useful work.
-  app.get('/health/ready', async (request, reply) => {
-    const results = await Promise.all(
-      Object.entries(checks).map(async ([name, check]) => {
-        try {
-          await withTimeout(check(), checkTimeoutMs);
-          return [name, 'ok'] as const;
-        } catch (error) {
-          request.log.error({ err: error, check: name }, 'Readiness check failed');
-          return [name, 'unavailable'] as const;
-        }
-      }),
-    );
-    const ready = results.every(([, status]) => status === 'ok');
-    return reply
-      .code(ready ? 200 : 503)
-      .send({ status: ready ? 'ok' : 'unavailable', checks: Object.fromEntries(results) });
+export function buildApp(options: AppOptions): FastifyInstance {
+  const { db, auth, webUrl, checks, logLevel, logStream } = options;
+  const app = Fastify({
+    logger: {
+      level: logLevel,
+      ...(logStream && { stream: logStream }),
+      serializers: {
+        // URLs can contain secrets, such as password reset tokens, so log the route instead.
+        req: (request: FastifyRequest) => ({
+          method: request.method,
+          route: request.routeOptions.url,
+        }),
+      },
+    },
   });
-
+  app.setErrorHandler(handleError);
+  healthRoutes(app, checks);
+  authRoutes(app, auth, webUrl);
+  projectRoutes(app, { auth, db, webUrl });
+  apiKeyRoutes(app, { auth, db, webUrl });
   return app;
-}
-
-async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`Timed out after ${ms} ms`)), ms);
-  });
-  try {
-    return await Promise.race([work, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
 }

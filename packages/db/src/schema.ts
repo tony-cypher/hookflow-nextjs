@@ -9,6 +9,8 @@ import {
   integer,
   jsonb,
   pgEnum,
+  pgPolicy,
+  pgRole,
   pgTable,
   text,
   timestamp,
@@ -16,26 +18,33 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { organizations, users } from './auth-schema.ts';
+import { createdAt, id, updatedAt } from './columns.ts';
 
 /*
  * Tenancy: every tenant-owned table carries organization_id, and foreign keys between those
  * tables include it. Postgres therefore rejects a row that points at another tenant's data,
- * even if application code gets it wrong.
+ * even if application code gets it wrong. Row-level security hides other tenants' rows as well.
  */
+
+/** Created by a migration. The API connects as this role, see createAppDb(). */
+export const appRole = pgRole('hookflow_app').existing();
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
 
-// Version 7 UUIDs sort by creation time, which keeps inserts at the end of each index.
-const id = () =>
-  uuid()
-    .primaryKey()
-    .default(sql`uuidv7()`);
-const createdAt = () => timestamp({ withTimezone: true }).notNull().defaultNow();
-const updatedAt = () =>
-  timestamp({ withTimezone: true })
-    .notNull()
-    .defaultNow()
-    .$onUpdate(() => new Date());
+/**
+ * Limits the API's database role to rows of the organization set by withTenant().
+ * With no organization set, the comparison is null and no row matches.
+ */
+const tenantIsolation = () => {
+  const ownRow = sql`organization_id = (select nullif(current_setting('app.organization_id', true), '')::uuid)`;
+  return pgPolicy('tenant_isolation', {
+    for: 'all',
+    to: appRole,
+    using: ownRow,
+    withCheck: ownRow,
+  });
+};
 
 export const provider = pgEnum('provider', ['paystack', 'stripe', 'generic']);
 
@@ -48,14 +57,6 @@ export const deliveryStatus = pgEnum('delivery_status', [
 ]);
 
 export const deliveryTrigger = pgEnum('delivery_trigger', ['ingest', 'replay']);
-
-export const organizations = pgTable('organizations', {
-  id: id(),
-  name: text().notNull(),
-  slug: text().notNull().unique('organizations_slug_key'),
-  createdAt: createdAt(),
-  updatedAt: updatedAt(),
-});
 
 export const projects = pgTable(
   'projects',
@@ -70,8 +71,42 @@ export const projects = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
+    tenantIsolation(),
     unique('projects_org_id_key').on(t.organizationId, t.id),
     unique('projects_org_slug_key').on(t.organizationId, t.slug),
+    check('projects_slug_check', sql`${t.slug} ~ '^[a-z0-9]+(-[a-z0-9]+)*$'`),
+  ],
+);
+
+export const apiKeyAccess = pgEnum('api_key_access', ['read', 'write']);
+
+/** Lets a customer's own code call the API for one project. */
+export const apiKeys = pgTable(
+  'api_keys',
+  {
+    id: id(),
+    organizationId: uuid().notNull(),
+    projectId: uuid().notNull(),
+    name: text().notNull(),
+    access: apiKeyAccess().notNull(),
+    /** First characters of the key, so people can tell keys apart. */
+    prefix: text().notNull(),
+    /** SHA-256 of the key. The key itself is shown once and never stored. */
+    keyHash: text().notNull().unique('api_keys_hash_key'),
+    createdBy: uuid().references(() => users.id, { onDelete: 'set null' }),
+    lastUsedAt: timestamp({ withTimezone: true }),
+    revokedAt: timestamp({ withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    tenantIsolation(),
+    index('api_keys_project_idx').on(t.organizationId, t.projectId),
+    index('api_keys_created_by_idx').on(t.createdBy),
+    foreignKey({
+      name: 'api_keys_project_fk',
+      columns: [t.organizationId, t.projectId],
+      foreignColumns: [projects.organizationId, projects.id],
+    }).onDelete('cascade'),
   ],
 );
 
@@ -90,6 +125,7 @@ export const sources = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
+    tenantIsolation(),
     unique('sources_org_id_key').on(t.organizationId, t.id),
     index('sources_project_idx').on(t.organizationId, t.projectId),
     foreignKey({
@@ -116,6 +152,7 @@ export const destinations = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
+    tenantIsolation(),
     unique('destinations_org_id_key').on(t.organizationId, t.id),
     index('destinations_source_idx').on(t.organizationId, t.sourceId),
     foreignKey({
@@ -144,6 +181,7 @@ export const events = pgTable(
     receivedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    tenantIsolation(),
     unique('events_org_id_key').on(t.organizationId, t.id),
     unique('events_source_idempotency_key').on(t.sourceId, t.idempotencyKey),
     index('events_source_received_idx').on(t.organizationId, t.sourceId, t.receivedAt),
@@ -171,6 +209,7 @@ export const deliveries = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
+    tenantIsolation(),
     unique('deliveries_org_id_key').on(t.organizationId, t.id),
     uniqueIndex('deliveries_one_per_ingest_key')
       .on(t.eventId, t.destinationId)
@@ -207,6 +246,7 @@ export const deliveryAttempts = pgTable(
     startedAt: timestamp({ withTimezone: true }).notNull(),
   },
   (t) => [
+    tenantIsolation(),
     unique('delivery_attempts_number_key').on(t.deliveryId, t.attemptNumber),
     index('delivery_attempts_delivery_idx').on(t.organizationId, t.deliveryId),
     foreignKey({
@@ -231,6 +271,7 @@ export const outbox = pgTable(
     publishedAt: timestamp({ withTimezone: true }),
   },
   (t) => [
+    tenantIsolation(),
     index('outbox_unpublished_idx')
       .on(t.id)
       .where(sql`${t.publishedAt} is null`),

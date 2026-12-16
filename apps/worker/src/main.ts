@@ -3,7 +3,7 @@ import { Redis } from 'ioredis';
 import { pino } from 'pino';
 import { createSystemWorker } from './worker.ts';
 
-const config = loadConfig();
+const config = loadConfig(['REDIS_URL', 'LOG_LEVEL']);
 const log = pino({ level: config.LOG_LEVEL });
 // BullMQ needs unlimited retries, so workers wait out a Redis outage instead of crashing.
 const connection = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
