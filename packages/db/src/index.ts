@@ -19,3 +19,4 @@ export {
   sql,
   type SQL,
 } from 'drizzle-orm';
+export type { PgUpdateSetSource } from 'drizzle-orm/pg-core';

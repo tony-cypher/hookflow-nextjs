@@ -8,7 +8,8 @@ export interface Webhook {
   eventId: string;
   attempt: number;
   url: string;
-  signingSecret: string;
+  /** Two while the customer replaces their secret. */
+  signingSecrets: string[];
   timeoutMs: number;
   headers: Record<string, string>;
   body: Buffer;
@@ -80,10 +81,14 @@ function buildHeaders(webhook: Webhook, now: Date): Record<string, string> {
 }
 
 /** https://www.standardwebhooks.com, so receivers can check it with an existing library. */
-function sign({ eventId, signingSecret, body }: Webhook, timestamp: string): string {
-  const key = Buffer.from(signingSecret.replace(/^whsec_/, ''), 'base64');
-  const hmac = createHmac('sha256', key).update(`${eventId}.${timestamp}.`).update(body);
-  return `v1,${hmac.digest('base64')}`;
+function sign({ eventId, signingSecrets, body }: Webhook, timestamp: string): string {
+  return signingSecrets
+    .map((secret) => {
+      const key = Buffer.from(secret.replace(/^whsec_/, ''), 'base64');
+      const hmac = createHmac('sha256', key).update(`${eventId}.${timestamp}.`).update(body);
+      return `v1,${hmac.digest('base64')}`;
+    })
+    .join(' ');
 }
 
 /** The first part of the response, to help with debugging. The status already decided the result. */

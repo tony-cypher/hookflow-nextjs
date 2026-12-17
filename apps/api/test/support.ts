@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { createSecretBox } from '@hookflow/config/secret-box';
 import { createTestDatabase } from '@hookflow/db/testing';
 import type { FastifyInstance, InjectOptions } from 'fastify';
 import { afterAll, beforeAll } from 'vitest';
 import { buildApp } from '../src/app.ts';
 import { createAuth } from '../src/auth.ts';
+import type { RateLimiter } from '../src/rate-limit.ts';
 import type { Email } from '../src/email.ts';
-import { createSecretBox } from '@hookflow/config/secret-box';
 
+export const secretBox = createSecretBox(Buffer.alloc(32, 7));
 export const webUrl = 'http://localhost:3000';
 export const password = 'correct horse battery';
 export const inbox: Email[] = [];
@@ -18,7 +20,7 @@ export let database: Awaited<ReturnType<typeof createTestDatabase>>;
 export let app: FastifyInstance;
 
 /** Starts the API on a temporary database for the current test file. */
-export function useApi() {
+export function useApi(options: { limiter?: RateLimiter; behindProxy?: boolean } = {}) {
   beforeAll(async () => {
     database = await createTestDatabase();
     const db = database.appDb;
@@ -36,10 +38,13 @@ export function useApi() {
       auth,
       webUrl,
       ingestUrl,
-      secretBox: createSecretBox(Buffer.alloc(32, 7)),
+      secretBox,
+      limiter: { check: () => Promise.resolve() },
+      retentionDays: 30,
       checks: {},
       logLevel: 'info',
       logStream: { write: (line) => void log.push(line) },
+      ...options,
     });
   });
 

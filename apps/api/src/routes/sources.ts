@@ -1,9 +1,19 @@
 import { randomBytes } from 'node:crypto';
 import { generateSigningSecret, type SecretBox } from '@hookflow/config/secret-box';
-import { asc, destinations, eq, sources, withTenant, type Tx } from '@hookflow/db';
-import type { FastifyInstance } from 'fastify';
+import {
+  asc,
+  destinations,
+  eq,
+  sources,
+  sql,
+  withTenant,
+  type PgUpdateSetSource,
+  type Tx,
+} from '@hookflow/db';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { requireMember, type AccessContext } from '../access.ts';
+import { audit, type Actor, type AuditAction } from '../audit.ts';
 import { HttpError, violates } from '../errors.ts';
 
 export interface SourceContext extends AccessContext {
@@ -53,11 +63,22 @@ const projectParams = z.object({ projectId: z.uuid() });
 const sourceParams = z.object({ sourceId: z.uuid() });
 const destinationParams = z.object({ destinationId: z.uuid() });
 
+/** How long the old secret keeps working after it is replaced. */
+const ROTATION_PERIOD = sql`now() + interval '24 hours'`;
+const noPreviousSecret = { previousSigningSecret: null, previousSecretExpiresAt: null };
+
+/** Null when there is no old secret, or it has stopped working. */
+function oldSecretWorksUntil(table: typeof sources | typeof destinations) {
+  const expiresAt = table.previousSecretExpiresAt;
+  return sql<Date | null>`case when ${expiresAt} > now() then ${expiresAt} end`.mapWith(expiresAt);
+}
+
 const destinationColumns = {
   id: destinations.id,
   name: destinations.name,
   url: destinations.url,
   enabled: destinations.enabled,
+  oldSecretWorksUntil: oldSecretWorksUntil(destinations),
 };
 
 export function sourceRoutes(app: FastifyInstance, context: SourceContext) {
@@ -65,44 +86,52 @@ export function sourceRoutes(app: FastifyInstance, context: SourceContext) {
   const base = '/api/v1/organizations/:organizationId';
 
   /** What the dashboard may see. The signing secret itself never leaves the API. */
-  const present = (source: typeof sources.$inferSelect) => ({
-    id: source.id,
-    projectId: source.projectId,
-    name: source.name,
-    provider: source.provider,
-    enabled: source.enabled,
-    url: `${ingestUrl}/in/${source.ingestToken}`,
-    hasSigningSecret: source.signingSecret !== null,
-    signatureHeader: source.signatureHeader,
-    eventIdHeader: source.eventIdHeader,
-  });
+  const sourceColumns = {
+    id: sources.id,
+    projectId: sources.projectId,
+    name: sources.name,
+    provider: sources.provider,
+    enabled: sources.enabled,
+    url: sql<string>`${`${ingestUrl}/in/`}::text || ${sources.ingestToken}`,
+    hasSigningSecret: sql<boolean>`${sources.signingSecret} is not null`,
+    oldSecretWorksUntil: oldSecretWorksUntil(sources),
+    signatureHeader: sources.signatureHeader,
+    eventIdHeader: sources.eventIdHeader,
+  };
+
+  async function findSource(tx: Tx, sourceId: string) {
+    const [source] = await tx.select(sourceColumns).from(sources).where(eq(sources.id, sourceId));
+    if (!source) throw new HttpError(404, 'Source not found');
+    return source;
+  }
 
   app.get(`${base}/projects/:projectId/sources`, async (request) => {
     const { organizationId } = await requireMember(context, request, 'sources:read');
     const { projectId } = projectParams.parse(request.params);
-    const rows = await withTenant(db, organizationId, (tx) =>
+    return withTenant(db, organizationId, (tx) =>
       tx
-        .select()
+        .select(sourceColumns)
         .from(sources)
         .where(eq(sources.projectId, projectId))
         .orderBy(asc(sources.createdAt)),
     );
-    return rows.map(present);
   });
 
   app.post(`${base}/projects/:projectId/sources`, async (request, reply) => {
-    const { organizationId } = await requireMember(context, request, 'sources:write');
+    const actor = await requireMember(context, request, 'sources:write');
+    const { organizationId } = actor;
     const { projectId } = projectParams.parse(request.params);
     const body = sourceBody.parse(request.body);
     const ingestToken = randomBytes(24).toString('base64url');
     try {
-      const rows = await withTenant(db, organizationId, (tx) =>
-        tx
+      const [source] = await withTenant(db, organizationId, async (tx) => {
+        await audit(tx, actor, 'source.created', body.name);
+        return tx
           .insert(sources)
           .values({ organizationId, projectId, ingestToken, ...body })
-          .returning(),
-      );
-      return await reply.code(201).send(rows.map(present)[0]);
+          .returning(sourceColumns);
+      });
+      return await reply.code(201).send(source);
     } catch (error) {
       if (violates(error, 'sources_project_fk')) throw new HttpError(404, 'Project not found');
       throw error;
@@ -119,42 +148,68 @@ export function sourceRoutes(app: FastifyInstance, context: SourceContext) {
         .from(destinations)
         .where(eq(destinations.sourceId, sourceId))
         .orderBy(asc(destinations.createdAt));
-      return { ...present(source), destinations: sourceDestinations };
+      return { ...source, destinations: sourceDestinations };
     });
   });
 
   app.patch(`${base}/sources/:sourceId`, async (request) => {
-    const { organizationId } = await requireMember(context, request, 'sources:write');
+    const actor = await requireMember(context, request, 'sources:write');
+    const { organizationId } = actor;
     const { sourceId } = sourceParams.parse(request.params);
     const { enabled, signingSecret } = sourceChanges.parse(request.body);
     return withTenant(db, organizationId, async (tx) => {
-      const { provider } = await findSource(tx, sourceId);
+      const { provider, name, hasSigningSecret } = await findSource(tx, sourceId);
       if (signingSecret && provider !== 'generic' && !signingSecret.startsWith('whsec_')) {
         throw new HttpError(
           400,
           'Use the webhook signing secret, which starts with whsec_. Never share your secret key (sk_).',
         );
       }
-      const rows = await tx
+      if (enabled !== undefined) {
+        await audit(tx, actor, enabled ? 'source.resumed' : 'source.paused', name);
+      }
+      if (signingSecret) await audit(tx, actor, 'source.secret_changed', name);
+      const [source] = await tx
         .update(sources)
         .set({
           updatedAt: new Date(),
           ...(enabled !== undefined && { enabled }),
           ...(signingSecret && { signingSecret: secretBox.encrypt(signingSecret, organizationId) }),
+          ...(signingSecret &&
+            hasSigningSecret && {
+              // Correcting a mistyped secret must not end the one the provider still uses.
+              previousSigningSecret: sql`case when ${sources.previousSecretExpiresAt} > now()
+                then ${sources.previousSigningSecret} else ${sources.signingSecret} end`,
+              previousSecretExpiresAt: ROTATION_PERIOD,
+            }),
         })
         .where(eq(sources.id, sourceId))
-        .returning();
-      return rows.map(present)[0];
+        .returning(sourceColumns);
+      return source;
     });
   });
 
+  /** For when the old secret has leaked and must stop working right away. */
+  app.delete(`${base}/sources/:sourceId/old-secret`, async (request, reply) => {
+    const actor = await requireMember(context, request, 'sources:write');
+    const { sourceId } = sourceParams.parse(request.params);
+    await withTenant(db, actor.organizationId, async (tx) => {
+      const { name } = await findSource(tx, sourceId);
+      await tx.update(sources).set(noPreviousSecret).where(eq(sources.id, sourceId));
+      await audit(tx, actor, 'source.old_secret_removed', name);
+    });
+    return reply.code(204).send();
+  });
+
   app.post(`${base}/sources/:sourceId/destinations`, async (request, reply) => {
-    const { organizationId } = await requireMember(context, request, 'sources:write');
+    const actor = await requireMember(context, request, 'sources:write');
+    const { organizationId } = actor;
     const { sourceId } = sourceParams.parse(request.params);
     const body = destinationBody.parse(request.body);
     const signingSecret = secretBox.encrypt(generateSigningSecret(), organizationId);
     const [destination] = await withTenant(db, organizationId, async (tx) => {
       await findSource(tx, sourceId);
+      await audit(tx, actor, 'destination.created', body.name);
       return tx
         .insert(destinations)
         .values({ organizationId, sourceId, signingSecret, ...body })
@@ -163,39 +218,79 @@ export function sourceRoutes(app: FastifyInstance, context: SourceContext) {
     return reply.code(201).send(destination);
   });
 
+  /** Changes a destination and records it. */
+  async function updateDestination(
+    actor: Actor,
+    request: FastifyRequest,
+    action: AuditAction,
+    changes: PgUpdateSetSource<typeof destinations>,
+    check?: (current: { oldSecretWorksUntil: Date | null }) => void,
+  ) {
+    const { destinationId } = destinationParams.parse(request.params);
+    return withTenant(db, actor.organizationId, async (tx) => {
+      const isThisOne = eq(destinations.id, destinationId);
+      const [current] = await tx
+        .select(destinationColumns)
+        .from(destinations)
+        .where(isThisOne)
+        .for('update');
+      if (!current) throw new HttpError(404, 'Destination not found');
+      check?.(current);
+      await audit(tx, actor, action, current.name);
+      const [destination] = await tx
+        .update(destinations)
+        .set({ updatedAt: new Date(), ...changes })
+        .where(isThisOne)
+        .returning(destinationColumns);
+      return destination;
+    });
+  }
+
+  app.patch(`${base}/destinations/:destinationId`, async (request) => {
+    const actor = await requireMember(context, request, 'sources:write');
+    const { enabled } = destinationChanges.parse(request.body);
+    const action = enabled ? 'destination.resumed' : 'destination.paused';
+    return updateDestination(actor, request, action, { enabled });
+  });
+
   /** The customer's app needs this one, to check that requests come from HookFlow. */
   app.get(`${base}/destinations/:destinationId/signing-secret`, async (request, reply) => {
-    const { organizationId } = await requireMember(context, request, 'sources:write');
+    const actor = await requireMember(context, request, 'sources:write');
+    const { organizationId } = actor;
     const { destinationId } = destinationParams.parse(request.params);
-    const [destination] = await withTenant(db, organizationId, (tx) =>
-      tx
-        .select({ signingSecret: destinations.signingSecret })
+    const encrypted = await withTenant(db, organizationId, async (tx) => {
+      const [destination] = await tx
+        .select({ name: destinations.name, signingSecret: destinations.signingSecret })
         .from(destinations)
-        .where(eq(destinations.id, destinationId)),
-    );
-    if (!destination) throw new HttpError(404, 'Destination not found');
-    const signingSecret = secretBox.decrypt(destination.signingSecret, organizationId);
+        .where(eq(destinations.id, destinationId));
+      if (!destination) throw new HttpError(404, 'Destination not found');
+      await audit(tx, actor, 'destination.secret_viewed', destination.name);
+      return destination.signingSecret;
+    });
+    const signingSecret = secretBox.decrypt(encrypted, organizationId);
     return reply.header('cache-control', 'no-store').send({ signingSecret });
   });
 
-  app.patch(`${base}/destinations/:destinationId`, async (request) => {
-    const { organizationId } = await requireMember(context, request, 'sources:write');
-    const { destinationId } = destinationParams.parse(request.params);
-    const { enabled } = destinationChanges.parse(request.body);
-    const [destination] = await withTenant(db, organizationId, (tx) =>
-      tx
-        .update(destinations)
-        .set({ enabled })
-        .where(eq(destinations.id, destinationId))
-        .returning(destinationColumns),
-    );
-    if (!destination) throw new HttpError(404, 'Destination not found');
-    return destination;
+  /** Until the old secret expires, deliveries carry two signatures, one for each. */
+  app.post(`${base}/destinations/:destinationId/replace-secret`, async (request) => {
+    const actor = await requireMember(context, request, 'sources:write');
+    const changes = {
+      signingSecret: secretBox.encrypt(generateSigningSecret(), actor.organizationId),
+      previousSigningSecret: sql`${destinations.signingSecret}`,
+      previousSecretExpiresAt: ROTATION_PERIOD,
+    };
+    const action = 'destination.secret_replaced';
+    return updateDestination(actor, request, action, changes, ({ oldSecretWorksUntil }) => {
+      // Replacing twice would end the secret that the customer's app may still use.
+      if (oldSecretWorksUntil) {
+        throw new HttpError(409, 'The old secret still works. Stop it first.');
+      }
+    });
   });
-}
 
-async function findSource(tx: Tx, sourceId: string) {
-  const [source] = await tx.select().from(sources).where(eq(sources.id, sourceId));
-  if (!source) throw new HttpError(404, 'Source not found');
-  return source;
+  app.delete(`${base}/destinations/:destinationId/old-secret`, async (request, reply) => {
+    const actor = await requireMember(context, request, 'sources:write');
+    await updateDestination(actor, request, 'destination.old_secret_removed', noPreviousSecret);
+    return reply.code(204).send();
+  });
 }

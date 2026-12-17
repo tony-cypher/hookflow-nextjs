@@ -30,12 +30,11 @@ export default async function EventsPage({
 
   const { id: organizationId, canManage } = await getOrganization(orgSlug);
   const project = await getProject(organizationId, projectSlug);
-  const { events, nextBefore, failedDeliveries } = await listEvents(organizationId, project.id, {
-    status,
-    q,
-    sourceId,
-    before,
-  });
+  const { events, nextBefore, failedDeliveries, retentionDays } = await listEvents(
+    organizationId,
+    project.id,
+    { status, q, sourceId, before },
+  );
   const projectPath = `/orgs/${orgSlug}/projects/${projectSlug}`;
   const linkTo = (changes: object) =>
     `${projectPath}/events${toQuery({ status, q, source: sourceId, ...changes })}`;
@@ -47,7 +46,10 @@ export default async function EventsPage({
   return (
     <>
       {isSending && <AutoRefresh />}
-      <Title>Events</Title>
+      <div className="grid gap-1">
+        <Title>Events</Title>
+        <Empty>Events are deleted after {retentionDays} days.</Empty>
+      </div>
 
       <div className="grid gap-4">
         <nav aria-label="Filter" className="flex flex-wrap gap-2">

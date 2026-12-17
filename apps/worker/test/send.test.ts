@@ -12,7 +12,7 @@ const webhook = (url: string, changes: Partial<Webhook> = {}): Webhook => ({
   eventId: 'event-1',
   attempt: 1,
   url,
-  signingSecret: generateSigningSecret(),
+  signingSecrets: [generateSigningSecret()],
   timeoutMs: 5_000,
   headers: { 'content-type': 'application/json' },
   body: Buffer.from('{"amount": 1.50}'),
@@ -21,8 +21,10 @@ const webhook = (url: string, changes: Partial<Webhook> = {}): Webhook => ({
 
 test('sends the original bytes, signed so a standard library accepts them', async () => {
   const { url, received } = await startReceiver();
+  const [current, previous] = [generateSigningSecret(), generateSigningSecret()];
   const sent = webhook(url, {
     attempt: 3,
+    signingSecrets: [current, previous],
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'stripe-signature': 'kept',
@@ -48,7 +50,8 @@ test('sends the original bytes, signed so a standard library accepts them', asyn
   });
   const verify = (secret: string) =>
     new Verifier(secret).verify(String(request?.body), request?.headers ?? {});
-  expect(verify(sent.signingSecret)).toEqual({ amount: 1.5 });
+  expect(verify(current)).toEqual({ amount: 1.5 });
+  expect(verify(previous)).toEqual({ amount: 1.5 }); // Both work while a secret is replaced.
   expect(() => verify(generateSigningSecret())).toThrow();
 });
 

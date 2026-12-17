@@ -30,6 +30,16 @@ import { createdAt, id, updatedAt } from './columns.ts';
 /** Created by a migration. The API connects as this role, see createAppDb(). */
 export const appRole = pgRole('hookflow_app').existing();
 
+/**
+ * After a secret is replaced, the old one keeps working until `previousSecretExpiresAt`, so both
+ * sides don't have to switch at the same moment.
+ */
+const previousSecret = () => ({
+  /** Encrypted. */
+  previousSigningSecret: text(),
+  previousSecretExpiresAt: timestamp({ withTimezone: true }),
+});
+
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
 
 /**
@@ -78,6 +88,30 @@ export const projects = pgTable(
   ],
 );
 
+/**
+ * Who changed what. The API's role can add rows but not change or remove them, see the migration.
+ * Names are copied, so an entry stays readable after the user or the changed thing is deleted.
+ */
+export const auditLogs = pgTable(
+  'audit_logs',
+  {
+    id: id(),
+    organizationId: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    actorId: uuid().references(() => users.id, { onDelete: 'set null' }),
+    actorEmail: text().notNull(),
+    action: text().notNull(),
+    target: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    tenantIsolation(),
+    index('audit_logs_org_idx').on(t.organizationId, t.id),
+    index('audit_logs_actor_idx').on(t.actorId),
+  ],
+);
+
 export const apiKeyAccess = pgEnum('api_key_access', ['read', 'write']);
 
 /** Lets a customer's own code call the API for one project. */
@@ -122,6 +156,7 @@ export const sources = pgTable(
     ingestToken: text().notNull().unique('sources_ingest_token_key'),
     /** Encrypted. Null until the customer adds it, and every request is rejected until then. */
     signingSecret: text(),
+    ...previousSecret(),
     /** Header that carries the signature. Only for generic sources; providers have a fixed one. */
     signatureHeader: text(),
     /** Header that carries a unique event id. Without one, identical bodies count as duplicates. */
@@ -158,6 +193,7 @@ export const destinations = pgTable(
     url: text().notNull(),
     /** Encrypted. Signs what HookFlow sends, so the customer's app can check it is genuine. */
     signingSecret: text().notNull(),
+    ...previousSecret(),
     enabled: boolean().notNull().default(true),
     maxAttempts: integer().notNull().default(8),
     timeoutMs: integer().notNull().default(10_000),
@@ -189,7 +225,10 @@ export const events = pgTable(
     idempotencyKey: text().notNull(),
     eventType: text(),
     headers: jsonb().$type<Record<string, string>>().notNull(),
-    /** The exact bytes received. Re-serialized JSON would not match the provider's signature. */
+    /**
+     * The exact bytes received, encrypted. Re-serialized JSON would not match the provider's
+     * signature.
+     */
     body: bytea().notNull(),
     receivedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   },

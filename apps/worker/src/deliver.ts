@@ -7,6 +7,7 @@ import {
   eq,
   events,
   outbox,
+  sql,
   type Db,
 } from '@hookflow/db';
 import { retryDelay } from './backoff.ts';
@@ -47,6 +48,9 @@ function claimAttempt({ db, secretBox }: DeliverContext, job: Job) {
         maxAttempts: destinations.maxAttempts,
         url: destinations.url,
         signingSecret: destinations.signingSecret,
+        previousSecret: sql<
+          string | null
+        >`case when ${destinations.previousSecretExpiresAt} > now() then ${destinations.previousSigningSecret} end`,
         timeoutMs: destinations.timeoutMs,
         eventId: events.id,
         headers: events.headers,
@@ -62,7 +66,10 @@ function claimAttempt({ db, secretBox }: DeliverContext, job: Job) {
 
     const { organizationId, status, attemptCount, lastChange, maxAttempts } = row;
     // Before counting the attempt: a wrong key is HookFlow's fault and must not use up retries.
-    const signingSecret = secretBox.decrypt(row.signingSecret, organizationId);
+    const signingSecrets = [row.signingSecret, row.previousSecret]
+      .filter((secret) => secret !== null)
+      .map((secret) => secretBox.decrypt(secret, organizationId));
+    const body = secretBox.decryptBytes(row.body, organizationId);
     if (status === 'delivering') {
       await tx
         .insert(deliveryAttempts)
@@ -91,7 +98,7 @@ function claimAttempt({ db, secretBox }: DeliverContext, job: Job) {
       await tx.delete(outbox).where(holdsLease(job));
       return 'dead';
     }
-    return { ...row, signingSecret, attempt };
+    return { ...row, signingSecrets, body, attempt };
   });
 }
 

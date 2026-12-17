@@ -4,7 +4,14 @@ import { EventList } from '@/components/event-list';
 import { Empty, List, Title } from '@/components/ui';
 import { getOrganization, getSource, listEvents, type SourceDetails } from '@/lib/api';
 import { sourceStatus } from '@/lib/source-status';
-import { AddDestinationForm, PauseButton, ShowSecretButton, SigningSecretForm } from './manage';
+import {
+  AddDestinationForm,
+  OldSecretNotice,
+  PauseButton,
+  ReplaceSecretButton,
+  ShowSecretButton,
+  SigningSecretForm,
+} from './manage';
 
 export const metadata = { title: 'Source | HookFlow' };
 
@@ -52,16 +59,27 @@ export default async function SourcePage({
           <h2 className="font-medium">Signing secret</h2>
           <p className="text-sm text-neutral-600 dark:text-neutral-400">
             {secretHelp[source.provider]} Webhooks without a valid signature are rejected.
+            {source.hasSigningSecret &&
+              ' After you replace the secret, the old one works for another 24 hours.'}
           </p>
+          {source.oldSecretWorksUntil && (
+            <OldSecretNotice url={`${sourceUrl}/old-secret`} until={source.oldSecretWorksUntil} />
+          )}
           <SigningSecretForm url={sourceUrl} isSet={source.hasSigningSecret} />
         </section>
       )}
 
       <section className="grid gap-4">
         <h2 className="font-medium">Destinations</h2>
+        {canManage && source.destinations.length > 0 && (
+          <Empty>
+            Your application checks deliveries with the signing secret. After you replace it, the
+            old one works for another 24 hours.
+          </Empty>
+        )}
         {source.destinations.length > 0 ? (
           <List>
-            {source.destinations.map(({ id, name, url, enabled }) => (
+            {source.destinations.map(({ id, name, url, enabled, oldSecretWorksUntil }) => (
               <li key={id} className="grid gap-2 py-3 text-sm">
                 <div className="flex items-center justify-between gap-4">
                   <span className="min-w-0">
@@ -78,7 +96,23 @@ export default async function SourcePage({
                   )}
                 </div>
                 {canManage && (
-                  <ShowSecretButton url={`${organizationUrl}/destinations/${id}/signing-secret`} />
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <ShowSecretButton
+                      key={oldSecretWorksUntil}
+                      url={`${organizationUrl}/destinations/${id}/signing-secret`}
+                    />
+                    {!oldSecretWorksUntil && (
+                      <ReplaceSecretButton
+                        url={`${organizationUrl}/destinations/${id}/replace-secret`}
+                      />
+                    )}
+                  </div>
+                )}
+                {canManage && oldSecretWorksUntil && (
+                  <OldSecretNotice
+                    url={`${organizationUrl}/destinations/${id}/old-secret`}
+                    until={oldSecretWorksUntil}
+                  />
                 )}
               </li>
             ))}

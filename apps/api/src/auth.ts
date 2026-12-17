@@ -12,6 +12,7 @@ import {
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { organization } from 'better-auth/plugins';
+import { auditOrganizationChanges } from './auth-audit.ts';
 import type { SendEmail } from './email.ts';
 
 export interface AuthOptions {
@@ -29,6 +30,9 @@ export function createAuth({ db, secret, webUrl, sendEmail }: AuthOptions) {
     basePath: '/api/auth',
     secret,
     telemetry: { enabled: false },
+    // routes/auth.ts does this. The built-in limiter puts everyone without a known IP address in
+    // one bucket, which would include all requests made by the web app's server.
+    rateLimit: { enabled: false },
     // Its own error logging would print query values, such as emails and session tokens.
     logger: {
       level: 'warn',
@@ -82,6 +86,7 @@ export function createAuth({ db, secret, webUrl, sendEmail }: AuthOptions) {
           text: `Confirm your email address to finish signing up:\n${url}`,
         }),
     },
+    hooks: { after: auditOrganizationChanges(db) },
     plugins: [
       organization({
         requireEmailVerificationOnInvitation: true,

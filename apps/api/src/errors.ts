@@ -4,10 +4,12 @@ import { ZodError } from 'zod';
 /** An answer chosen on purpose. Its message is shown to the caller. */
 export class HttpError extends Error {
   statusCode: number;
+  headers: Record<string, string>;
 
-  constructor(statusCode: number, message: string) {
+  constructor(statusCode: number, message: string, headers: Record<string, string> = {}) {
     super(message);
     this.statusCode = statusCode;
+    this.headers = headers;
   }
 }
 
@@ -21,8 +23,10 @@ export function handleError(
     return reply.code(400).send({ error: 'Invalid request', fields });
   }
   const statusCode = error.statusCode ?? 500;
-  if (error instanceof HttpError || statusCode < 500)
-    return reply.code(statusCode).send({ error: error.message });
+  if (error instanceof HttpError) {
+    return reply.code(statusCode).headers(error.headers).send({ error: error.message });
+  }
+  if (statusCode < 500) return reply.code(statusCode).send({ error: error.message });
 
   // Database errors contain query parameters, so the details go to the log only.
   request.log.error({ err: error }, 'Request failed');

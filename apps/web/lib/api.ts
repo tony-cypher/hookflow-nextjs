@@ -37,6 +37,7 @@ export interface Source {
   enabled: boolean;
   url: string;
   hasSigningSecret: boolean;
+  oldSecretWorksUntil: string | null;
   signatureHeader: string | null;
   eventIdHeader: string | null;
 }
@@ -46,6 +47,7 @@ export interface Destination {
   name: string;
   url: string;
   enabled: boolean;
+  oldSecretWorksUntil: string | null;
 }
 
 export interface Delivery {
@@ -73,6 +75,7 @@ export interface EventPage {
   nextBefore: string | null;
   /** The dead letter queue. Deliveries to paused destinations cannot be replayed. */
   failedDeliveries: { total: number; replayable: number };
+  retentionDays: number;
 }
 
 export interface Attempt {
@@ -100,7 +103,9 @@ export interface EventDetails extends Pick<EventSummary, 'id' | 'eventType' | 'r
   /** At most the first 64 KB. Null when it is not text. */
   body: string | null;
   bodyBytes: number;
-  destinations: (Destination & { /** Newest first. */ deliveries: DeliveryDetails[] })[];
+  destinations: (Omit<Destination, 'oldSecretWorksUntil'> & {
+    /** Newest first. */ deliveries: DeliveryDetails[];
+  })[];
 }
 
 export interface SourceDetails extends Source {
@@ -207,4 +212,17 @@ export const listEvents = (organizationId: string, projectId: string, filters: E
 export const getEvent = (organizationId: string, eventId: string) =>
   get<EventDetails>(
     `/api/v1/organizations/${organizationId}/events/${encodeURIComponent(eventId)}`,
+  );
+
+export interface AuditEntry {
+  id: string;
+  actorEmail: string;
+  action: string;
+  target: string | null;
+  createdAt: string;
+}
+
+export const listAuditLog = (organizationId: string, before: string | undefined) =>
+  get<{ entries: AuditEntry[]; nextBefore: string | null }>(
+    `/api/v1/organizations/${organizationId}/audit-log${toQuery({ before })}`,
   );

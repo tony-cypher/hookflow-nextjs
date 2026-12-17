@@ -4,7 +4,7 @@ Receives webhooks, stores them safely, and delivers them to your application wit
 
 HookFlow delivers **at least once**. Duplicates can happen, so receivers should handle the same event twice safely.
 
-**Status:** The core works: HookFlow receives, stores, delivers, retries and replays webhooks. It isn't ready for production yet.
+**Status:** HookFlow receives, stores, delivers, retries and replays webhooks, and can run on a server. See [Deploying HookFlow](docs/deployment.md).
 
 ## Run it locally
 
@@ -26,13 +26,14 @@ pnpm dev
 
 ## Layout
 
-| Path              | Contents                                                     |
-| ----------------- | ------------------------------------------------------------ |
-| `apps/api`        | HTTP API (Fastify)                                           |
-| `apps/worker`     | Schedules and sends deliveries (BullMQ)                      |
-| `apps/web`        | Dashboard (Next.js)                                          |
-| `packages/db`     | Database schema, migrations and client (Drizzle)             |
-| `packages/config` | Environment variables, secret encryption, safe error logging |
+| Path              | Contents                                              |
+| ----------------- | ----------------------------------------------------- |
+| `apps/api`        | HTTP API (Fastify)                                    |
+| `apps/worker`     | Schedules and sends deliveries (BullMQ)               |
+| `apps/web`        | Dashboard (Next.js)                                   |
+| `packages/db`     | Database schema, migrations and client (Drizzle)      |
+| `packages/config` | Environment variables, encryption, safe error logging |
+| `deploy`          | HTTPS proxy, backups and restore for production       |
 
 Node runs the backend TypeScript directly, so the backend has no build step.
 
@@ -41,6 +42,7 @@ Node runs the backend TypeScript directly, so the backend has no build step.
 - The API connects to Postgres as `hookflow_app`, a role that row-level security applies to. Outside `withTenant()`, tenant tables look empty to it.
 - Foreign keys include the organization, so a row can't point at another tenant's data.
 - A new table with an `organization_id` needs `tenantIsolation()` in the schema. A test fails without it.
+- In production, the API's database login can't do anything except act as `hookflow_app`.
 - `createOwnerDb()` sees every tenant. Use it only for migrations, tests and trusted background jobs.
 
 ## How webhooks are received
@@ -59,7 +61,7 @@ Providers send webhooks to `/in/<token>` on the API. Each source has its own tok
 
 Paystack's older `X-Paystack-Signature` isn't supported, because checking it needs your Paystack secret key. Generate a webhook signing secret in the Paystack dashboard instead.
 
-Signing secrets are encrypted with `ENCRYPTION_KEY`. If you lose that key, every secret has to be replaced, and deliveries stop until then.
+Signing secrets and webhook bodies are encrypted with `ENCRYPTION_KEY`. Headers aren't. If you lose that key, saved events can't be read or sent, and every secret has to be replaced.
 
 To try a source with the local services running, set `SECRET` and `URL` to its signing secret and address:
 
@@ -95,6 +97,10 @@ const event = new Webhook(process.env.HOOKFLOW_SECRET).verify(rawBody, request.h
 
 `webhook-id` stays the same on every attempt. Save it once you have handled the event, and skip IDs you have already saved.
 
+### Replacing a signing secret
+
+After you replace the secret of a source or a destination, the old one works for another 24 hours. Deliveries carry two signatures in that time, and Standard Webhooks libraries accept either one. If the old secret has leaked, choose **Stop it now** on the source page.
+
 ## Failed events and replay
 
 The **Events** page of a project lists everything it received. The **Failed** filter is the dead letter queue: deliveries that used up all their attempts.
@@ -104,6 +110,31 @@ The **Events** page of a project lists everything it received. The **Failed** fi
 - Only one delivery per event and destination can be unfinished. A database index enforces this, so a double click can't send an event twice.
 - A replay has the same `webhook-id` as the original, so save that ID only after your code has handled the event. Otherwise it would skip the replay.
 - Members can see events. Only owners and admins can replay them.
+
+## Limits
+
+Requests over a limit get a 429 answer with a `Retry-After` header. The numbers are in `apps/api/src/rate-limit.ts`.
+
+| What                                  | Limit          |
+| ------------------------------------- | -------------- |
+| Webhooks for one source               | 3,000 a minute |
+| Webhook data for one organization     | 200 MB a day   |
+| Dashboard requests by one user        | 600 a minute   |
+| Requests with one API key             | 300 a minute   |
+| Sign-in attempts from one address     | 10 a minute    |
+| Emails to one person, such as a reset | 5 an hour      |
+
+Redis counts the requests. If Redis is down, nothing is limited, because losing webhooks would be worse.
+
+## What is kept, and for how long
+
+| What                         | Deleted after                         |
+| ---------------------------- | ------------------------------------- |
+| Events with their deliveries | `EVENT_RETENTION_DAYS`, 30 by default |
+| Activity                     | A year                                |
+| Replaced signing secrets     | A day                                 |
+
+The **Activity** page shows owners and admins who changed what: members, projects, API keys, sources, destinations, secrets and replays. The API can add entries but can't change or delete them.
 
 ## Common commands
 

@@ -12,3 +12,9 @@ catalog:
 allowBuilds:
   esbuild: false
   msgpackr-extract: false
+
+# Optional extras of Better Auth that HookFlow doesn't use. They would put Next.js and
+# build tools into the backend image.
+overrides:
+  'better-auth>next': '-'
+  'better-auth>drizzle-kit': '-'

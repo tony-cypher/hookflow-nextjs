@@ -21,9 +21,11 @@ import {
   type SQL,
   type Tx,
 } from '@hookflow/db';
+import type { SecretBox } from '@hookflow/config/secret-box';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireMember, type AccessContext } from '../access.ts';
+import { audit } from '../audit.ts';
 import { HttpError } from '../errors.ts';
 
 const MAX_SHOWN_BODY_BYTES = 64 * 1024;
@@ -53,8 +55,13 @@ const isNewest = sql`not exists (
     and newer.destination_id = ${deliveries.destinationId}
     and newer.id > ${deliveries.id})`;
 
-export function eventRoutes(app: FastifyInstance, context: AccessContext) {
-  const { db } = context;
+export interface EventContext extends AccessContext {
+  secretBox: SecretBox;
+  retentionDays: number;
+}
+
+export function eventRoutes(app: FastifyInstance, context: EventContext) {
+  const { db, secretBox, retentionDays } = context;
   const base = '/api/v1/organizations/:organizationId';
 
   app.get(`${base}/projects/:projectId/events`, async (request) => {
@@ -77,6 +84,7 @@ export function eventRoutes(app: FastifyInstance, context: AccessContext) {
         })),
         nextBefore: rows.length > query.limit ? page.at(-1)?.id : null,
         failedDeliveries: await countFailed(tx, organizationId, projectId),
+        retentionDays,
       };
     });
   });
@@ -91,8 +99,7 @@ export function eventRoutes(app: FastifyInstance, context: AccessContext) {
           eventType: events.eventType,
           receivedAt: events.receivedAt,
           headers: events.headers,
-          bodyStart: sql<Buffer>`substring(${events.body} from 1 for ${MAX_SHOWN_BODY_BYTES})`,
-          bodyBytes: sql<number>`octet_length(${events.body})`,
+          encryptedBody: events.body,
           source: { id: sources.id, name: sources.name, projectId: sources.projectId },
         })
         .from(events)
@@ -100,7 +107,8 @@ export function eventRoutes(app: FastifyInstance, context: AccessContext) {
         .where(eq(events.id, eventId));
       if (!event) throw new HttpError(404, 'Event not found');
 
-      const { bodyStart, ...details } = event;
+      const { encryptedBody, ...details } = event;
+      const body = secretBox.decryptBytes(encryptedBody, organizationId);
       const targets = await tx
         .select({
           id: destinations.id,
@@ -133,7 +141,8 @@ export function eventRoutes(app: FastifyInstance, context: AccessContext) {
       return {
         ...details,
         /** Null when the body is not text. */
-        body: asText(bodyStart),
+        body: asText(body.subarray(0, MAX_SHOWN_BODY_BYTES)),
+        bodyBytes: body.length,
         destinations: targets.map((destination) => ({
           ...destination,
           deliveries: sent
@@ -165,17 +174,19 @@ export function eventRoutes(app: FastifyInstance, context: AccessContext) {
 
   /** Sends one event to one destination again, or right away if a retry is still planned. */
   app.post(`${base}/events/:eventId/replay`, async (request, reply) => {
-    const { organizationId } = await requireMember(context, request, 'events:replay');
+    const actor = await requireMember(context, request, 'events:replay');
+    const { organizationId } = actor;
     const { eventId } = eventParams.parse(request.params);
     const { destinationId } = replayBody.parse(request.body);
-    const queued = await withTenant(db, organizationId, async (tx) => {
+    await withTenant(db, organizationId, async (tx) => {
       const [target] = await tx
-        .select({ enabled: destinations.enabled })
+        .select({ enabled: destinations.enabled, name: destinations.name })
         .from(events)
         .innerJoin(destinations, eq(destinations.sourceId, events.sourceId))
         .where(and(eq(events.id, eventId), eq(destinations.id, destinationId)));
       if (!target) throw new HttpError(404, 'Event or destination not found');
       if (!target.enabled) throw new HttpError(409, 'Resume this destination first');
+      await audit(tx, actor, 'event.replayed', `${eventId} to ${target.name}`);
 
       // An index allows one unfinished delivery per event and destination, so this adds nothing
       // if one is still under way, even when two people press the button at the same moment.
@@ -186,17 +197,17 @@ export function eventRoutes(app: FastifyInstance, context: AccessContext) {
         .returning({ id: deliveries.id });
       if (created) {
         await tx.insert(outbox).values({ organizationId, deliveryId: created.id, destinationId });
-        return true;
+      } else if (!(await sendNow(tx, eventId, destinationId))) {
+        throw new HttpError(409, 'This event is already being sent');
       }
-      return sendNow(tx, eventId, destinationId);
     });
-    if (!queued) throw new HttpError(409, 'This event is already being sent');
     return reply.code(202).send({ queued: 1 });
   });
 
   /** Sends everything in the dead letter queue again, except to paused destinations. */
   app.post(`${base}/projects/:projectId/replay-failed`, async (request, reply) => {
-    const { organizationId } = await requireMember(context, request, 'events:replay');
+    const actor = await requireMember(context, request, 'events:replay');
+    const { organizationId } = actor;
     const { projectId } = projectParams.parse(request.params);
     const queued = await withTenant(db, organizationId, async (tx) => {
       const failed = await tx
@@ -215,6 +226,7 @@ export function eventRoutes(app: FastifyInstance, context: AccessContext) {
         .returning({ deliveryId: deliveries.id, destinationId: deliveries.destinationId });
       if (created.length > 0) {
         await tx.insert(outbox).values(created.map((row) => ({ organizationId, ...row })));
+        await audit(tx, actor, 'failed_events.replayed', `Deliveries: ${created.length}`);
       }
       return created.length;
     });

@@ -20,6 +20,8 @@ test('a database outage answers 500 and logs no secrets', async () => {
     webUrl,
     ingestUrl: 'https://in.hookflow.test',
     secretBox: createSecretBox(Buffer.alloc(32)),
+    limiter: { check: () => Promise.resolve() },
+    retentionDays: 30,
     checks: {},
     logLevel: 'info',
     logStream: { write: (line) => void written.push(line) },

@@ -2,6 +2,7 @@ import { asc, eq, projects, withTenant } from '@hookflow/db';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireApiKey, requireMember, type AccessContext } from '../access.ts';
+import { audit } from '../audit.ts';
 import { HttpError, violates } from '../errors.ts';
 import { slugify } from '@hookflow/config/slug';
 
@@ -33,15 +34,17 @@ export function projectRoutes(app: FastifyInstance, context: AccessContext) {
   });
 
   app.post(url, async (request, reply) => {
-    const { organizationId } = await requireMember(context, request, 'projects:write');
+    const actor = await requireMember(context, request, 'projects:write');
+    const { organizationId } = actor;
     const { name } = projectBody.parse(request.body);
     try {
-      const [project] = await withTenant(db, organizationId, (tx) =>
-        tx
+      const [project] = await withTenant(db, organizationId, async (tx) => {
+        await audit(tx, actor, 'project.created', name);
+        return tx
           .insert(projects)
           .values({ organizationId, name, slug: slugify(name) })
-          .returning(columns),
-      );
+          .returning(columns);
+      });
       return await reply.code(201).send(project);
     } catch (error) {
       if (violates(error, 'projects_org_slug_key')) {
@@ -53,7 +56,7 @@ export function projectRoutes(app: FastifyInstance, context: AccessContext) {
 
   /** The project an API key belongs to. Lets customers check that their key works. */
   app.get('/api/v1/project', async (request) => {
-    const { organizationId, projectId } = await requireApiKey(db, request, 'read');
+    const { organizationId, projectId } = await requireApiKey(context, request, 'read');
     const [project] = await withTenant(db, organizationId, (tx) =>
       tx.select(columns).from(projects).where(eq(projects.id, projectId)),
     );

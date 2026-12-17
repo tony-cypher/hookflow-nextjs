@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { deliveries, deliveryAttempts, destinations, eq, events, outbox, sql } from '@hookflow/db';
 import { expect, test } from 'vitest';
-import { Browser, createProject, database, useApi, type Created } from './support.ts';
+import { Browser, createProject, database, secretBox, useApi, type Created } from './support.ts';
 
 useApi();
 
@@ -45,7 +45,7 @@ async function createPipeline() {
         idempotencyKey: `id:${eventId}`,
         eventType,
         headers: { 'content-type': 'application/json' },
-        body,
+        body: secretBox.encryptBytes(body, organizationId),
       })
       .returning();
     return event?.id ?? '';

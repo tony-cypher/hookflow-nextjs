@@ -5,7 +5,7 @@ export default async function OrganizationLayout({
   children,
   params,
 }: LayoutProps<'/orgs/[orgSlug]'>) {
-  const { name, slug } = await getOrganization((await params).orgSlug);
+  const { name, slug, canManage } = await getOrganization((await params).orgSlug);
   return (
     <div className="grid gap-8">
       <div className="flex flex-wrap items-baseline justify-between gap-4">
@@ -17,6 +17,11 @@ export default async function OrganizationLayout({
           <Link className="hover:underline" href={`/orgs/${slug}/members`}>
             Members
           </Link>
+          {canManage && (
+            <Link className="hover:underline" href={`/orgs/${slug}/activity`}>
+              Activity
+            </Link>
+          )}
         </nav>
       </div>
       {children}

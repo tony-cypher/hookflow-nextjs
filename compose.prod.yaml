@@ -1,0 +1,156 @@
+# Runs all of HookFlow on one server. See docs/deployment.md.
+name: hookflow-production
+
+x-service: &service
+  restart: unless-stopped
+  init: true
+  security_opt: ['no-new-privileges:true']
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: '5' }
+
+x-backend: &backend
+  <<: *service
+  image: hookflow-backend
+  build: { context: ., target: backend }
+  read_only: true
+  cap_drop: [ALL]
+
+services:
+  # Gets and renews the HTTPS certificates by itself.
+  caddy:
+    <<: *service
+    image: caddy:2-alpine
+    # IPv4 only. Docker hides the address of IPv6 visitors, so they would share one rate limit.
+    ports: ['0.0.0.0:80:80', '0.0.0.0:443:443', '0.0.0.0:443:443/udp']
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?}
+      INGEST_DOMAIN: ${INGEST_DOMAIN:?}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [edge]
+    depends_on:
+      api: { condition: service_healthy }
+      web: { condition: service_healthy }
+
+  web:
+    <<: *service
+    image: hookflow-web
+    build: { context: ., target: web }
+    cap_drop: [ALL]
+    networks: [edge]
+    healthcheck: &healthcheck
+      test: ['CMD', 'wget', '-qO', '/dev/null', 'http://127.0.0.1:3000/']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  api:
+    <<: *backend
+    command: ['node', 'apps/api/src/main.ts']
+    environment:
+      # A login that can only act as the restricted role, so row-level security always applies.
+      DATABASE_URL: postgres://hookflow_api:${API_DATABASE_PASSWORD:?}@postgres:5432/hookflow
+      REDIS_URL: &redis-url redis://:${REDIS_PASSWORD:?}@redis:6379
+      API_HOST: 0.0.0.0
+      BEHIND_PROXY: 'true'
+      WEB_URL: https://${APP_DOMAIN:?}
+      INGEST_URL: https://${INGEST_DOMAIN:?}
+      AUTH_SECRET: ${AUTH_SECRET:?}
+      ENCRYPTION_KEY: &encryption-key ${ENCRYPTION_KEY:?}
+      EVENT_RETENTION_DAYS: &retention ${EVENT_RETENTION_DAYS:-30}
+      SMTP_URL: ${SMTP_URL:?}
+      EMAIL_FROM: ${EMAIL_FROM:?}
+    networks: [edge, data]
+    healthcheck:
+      <<: *healthcheck
+      test: ['CMD', 'wget', '-qO', '/dev/null', 'http://127.0.0.1:4000/health/ready']
+    depends_on: &needs-database
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  worker:
+    <<: *backend
+    command: ['node', 'apps/worker/src/main.ts']
+    # Longer than the slowest request, so a deployment doesn't interrupt deliveries.
+    stop_grace_period: 40s
+    environment:
+      DATABASE_URL: &owner-url postgres://hookflow:${POSTGRES_PASSWORD:?}@postgres:5432/hookflow
+      REDIS_URL: *redis-url
+      ENCRYPTION_KEY: *encryption-key
+      EVENT_RETENTION_DAYS: *retention
+    networks: [outbound, data]
+    depends_on: *needs-database
+
+  migrate:
+    <<: *backend
+    restart: 'no'
+    command: ['node', 'packages/db/src/migrate-cli.ts']
+    environment:
+      DATABASE_URL: *owner-url
+      API_DATABASE_PASSWORD: ${API_DATABASE_PASSWORD:?}
+    networks: [data]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  postgres:
+    <<: *service
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: hookflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: hookflow
+    volumes: ['postgres-data:/var/lib/postgresql']
+    networks: [data]
+    healthcheck:
+      <<: *healthcheck
+      test: ['CMD-SHELL', 'pg_isready -U hookflow -d hookflow']
+
+  redis:
+    <<: *service
+    image: redis:8-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    # BullMQ loses jobs if Redis evicts keys, so eviction must stay off.
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly yes --maxmemory-policy noeviction
+    volumes: ['redis-data:/data']
+    networks: [data]
+    healthcheck:
+      <<: *healthcheck
+      test: ['CMD-SHELL', 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
+
+  # A database dump every day, kept for two weeks in ./backups.
+  backup:
+    <<: *service
+    image: postgres:18-alpine
+    command: ['sh', '/backup.sh']
+    environment:
+      PGHOST: postgres
+      PGUSER: hookflow
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      PGDATABASE: hookflow
+    volumes:
+      - ./deploy/backup.sh:/backup.sh:ro
+      - ./backups:/backups
+    networks: [data]
+    depends_on: *needs-database
+
+networks:
+  # What the internet can reach, through Caddy.
+  edge:
+  # Only the worker, so deliveries leave from a network without any other service in it.
+  outbound:
+  # Postgres and Redis. Nothing here can reach the internet or be reached from it.
+  data:
+    internal: true
+
+volumes:
+  postgres-data:
+  redis-data:
+  caddy-data:
+  caddy-config:

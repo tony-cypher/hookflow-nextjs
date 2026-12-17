@@ -2,8 +2,10 @@
 
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { ConfirmButton } from '@/components/confirm-button';
 import { CopyButton } from '@/components/copy-button';
 import { buttonClass, ErrorMessage, Field, Form } from '@/components/ui';
+import { formatDateTime } from '@/lib/format';
 import { send } from '@/lib/send';
 import { useAction } from '@/lib/use-action';
 
@@ -89,6 +91,33 @@ export function ShowSecretButton({ url }: { url: string }) {
         Show signing secret
       </button>
       <ErrorMessage>{error}</ErrorMessage>
+    </div>
+  );
+}
+
+/** Gives a destination a new signing secret. The old one keeps working for a day. */
+export function ReplaceSecretButton({ url }: { url: string }) {
+  return (
+    <ConfirmButton
+      label="Replace secret"
+      confirmLabel="Replace secret"
+      cancelLabel="Cancel"
+      tone="secondary"
+      action={() => send('POST', url)}
+    />
+  );
+}
+
+/** Shown while a replaced secret still works. */
+export function OldSecretNotice({ url, until }: { url: string; until: string }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+      <p>The old secret also works until {formatDateTime(until)}.</p>
+      <ConfirmButton
+        label="Stop it now"
+        confirmLabel="Stop old secret"
+        action={() => send('DELETE', url)}
+      />
     </div>
   );
 }

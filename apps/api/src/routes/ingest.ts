@@ -14,6 +14,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { HttpError } from '../errors.ts';
 import { describeEvent } from '../event.ts';
+import type { RateLimiter } from '../rate-limit.ts';
 import type { SecretBox } from '@hookflow/config/secret-box';
 import { verifyGeneric, verifyPaystack, verifyStripe } from '../signature.ts';
 
@@ -24,7 +25,8 @@ type SourceRow = {
   organization_id: string;
   provider: (typeof sources.$inferSelect)['provider'];
   enabled: boolean;
-  signing_secret: string | null;
+  /** Encrypted. The current one, and the previous one while it still works. */
+  signing_secrets: string[];
   signature_header: string | null;
   event_id_header: string | null;
 };
@@ -32,7 +34,7 @@ type SourceRow = {
 const params = z.object({ token: z.string() });
 
 /** The public endpoint that payment providers and other services send webhooks to. */
-export function ingestRoutes(app: FastifyInstance, { db, secretBox }: IngestContext) {
+export function ingestRoutes(app: FastifyInstance, { db, secretBox, limiter }: IngestContext) {
   app.register((scope, _options, done) => {
     // Signatures cover the exact bytes, so nothing may parse the body first.
     scope.removeAllContentTypeParsers();
@@ -53,8 +55,15 @@ export function ingestRoutes(app: FastifyInstance, { db, secretBox }: IngestCont
         throw new HttpError(401, 'Missing or invalid signature');
       }
 
+      // Counted after the signature check, so forged requests cannot use up a customer's limit.
+      await limiter.check('ingest', source.id);
+      await limiter.check('ingestBytes', source.organization_id, body.length);
+
       const event = describeEvent(source.provider, source.event_id_header, request.headers, body);
-      const id = await saveEvent(db, source, { ...event, body });
+      const id = await saveEvent(db, source, {
+        ...event,
+        body: secretBox.encryptBytes(body, source.organization_id),
+      });
       // Duplicates get a success answer too, otherwise the provider would keep sending them.
       return reply.code(200).send(id ? { id } : { duplicate: true });
     });
@@ -65,14 +74,19 @@ export function ingestRoutes(app: FastifyInstance, { db, secretBox }: IngestCont
 export interface IngestContext {
   db: Db;
   secretBox: SecretBox;
+  limiter: RateLimiter;
 }
 
 type Signed = Pick<Parameters<typeof verifyStripe>[0], 'headers' | 'body'>;
 
 function isAuthentic(source: SourceRow, secretBox: SecretBox, request: Signed): boolean {
-  if (!source.signing_secret) return false;
-  const secret = secretBox.decrypt(source.signing_secret, source.organization_id);
-  const signed = { ...request, secret };
+  return source.signing_secrets.some((encrypted) => {
+    const secret = secretBox.decrypt(encrypted, source.organization_id);
+    return isSignedWith(source, { ...request, secret });
+  });
+}
+
+function isSignedWith(source: SourceRow, signed: Parameters<typeof verifyStripe>[0]): boolean {
   switch (source.provider) {
     case 'stripe':
       return verifyStripe(signed);

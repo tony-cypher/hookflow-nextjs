@@ -17,6 +17,7 @@ import {
 import { createTestDatabase } from '@hookflow/db/testing';
 import { Redis } from 'ioredis';
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from 'vitest';
+import { cleanUp } from '../src/clean-up.ts';
 import { deliver } from '../src/deliver.ts';
 import { createPublisher, createWorker } from '../src/queue.ts';
 import { defaultLimits, publishDue, type Job, type Limits } from '../src/relay.ts';
@@ -86,7 +87,7 @@ async function queueEvents(
     sourceId: source.id,
     idempotencyKey: randomUUID(),
     headers: {},
-    body: Buffer.from('{}'),
+    body: secretBox.encryptBytes(Buffer.from('{"n": 1}'), organizationId),
   }));
   const saved = await db.insert(events).values(ids).returning();
   const created = await db
@@ -273,6 +274,51 @@ test('a paused destination keeps its deliveries until it is resumed', async () =
   expect(await lease()).toHaveLength(2);
 });
 
+test('signs with the old secret too until it expires', async () => {
+  const { destinationId, organizationId } = await queueEvents(2);
+  const usedSecrets = async (works: boolean) => {
+    const interval = sql.raw(`now() ${works ? '+' : '-'} interval '1 minute'`);
+    await db.update(destinations).set({
+      previousSigningSecret: secretBox.encrypt('whsec_old', organizationId),
+      previousSecretExpiresAt: sql`${interval}`,
+    });
+    let secrets: string[] = [];
+    await run(first(await lease({ perDestination: 1 })), (webhook) => {
+      secrets = webhook.signingSecrets;
+      return Promise.resolve(answer(200));
+    });
+    return secrets;
+  };
+  expect(await usedSecrets(true)).toEqual([expect.stringMatching(/^whsec_.{44}$/), 'whsec_old']);
+  expect(await usedSecrets(false)).toHaveLength(1);
+  await cleanUp(db, 30);
+  expect(
+    await db.select().from(destinations).where(eq(destinations.id, destinationId)),
+  ).toMatchObject([{ previousSigningSecret: null, previousSecretExpiresAt: null }]);
+});
+
+test('deletes events after the retention period, with everything that belongs to them', async () => {
+  const { deliveryId } = await queueEvents(5);
+  await run(first(await lease({ perDestination: 1 })), respondWith(500));
+  const [old] = await db.select().from(deliveries).where(eq(deliveries.id, deliveryId));
+  // The age is part of the ID.
+  const { rowCount } = await db.execute(sql`
+    insert into events (id, organization_id, source_id, idempotency_key, headers, body)
+    select uuidv7('-31 days'::interval), organization_id, source_id, gen_random_uuid(), '{}', ''
+    from events, generate_series(1, 5)`);
+  expect(rowCount).toBe(25);
+  await db.execute(sql`
+    insert into deliveries (organization_id, event_id, destination_id, status)
+    select organization_id, id, ${old?.destinationId}, 'dead' from events
+    where id < uuidv7('-30 days'::interval)`);
+
+  expect(await cleanUp(db, 30, 10)).toBe(25); // In batches of ten.
+  expect(await db.$count(events)).toBe(5);
+  expect(await db.$count(deliveries)).toBe(5);
+  expect(await db.$count(deliveryAttempts)).toBe(1);
+  expect(await cleanUp(db, 30)).toBe(0);
+});
+
 test('delivers through Redis and HTTP, including a retry', async () => {
   let failures = 1;
   const { url, received } = await startReceiver((response) =>
@@ -299,6 +345,7 @@ test('delivers through Redis and HTTP, including a retry', async () => {
     );
     const [one, two] = received.map(({ headers }) => headers['webhook-id']);
     expect(one).toBe(two);
+    expect(received[0]?.body.toString()).toBe('{"n": 1}');
   } finally {
     await worker.close();
     await queue.obliterate({ force: true });

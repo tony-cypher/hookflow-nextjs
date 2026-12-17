@@ -5,6 +5,7 @@ import { createSecretBox } from '@hookflow/config/secret-box';
 import { createOwnerDb } from '@hookflow/db';
 import { Redis } from 'ioredis';
 import { pino } from 'pino';
+import { cleanUp } from './clean-up.ts';
 import { deliver } from './deliver.ts';
 import { createPublisher, createWorker } from './queue.ts';
 import { publishDue } from './relay.ts';
@@ -15,12 +16,14 @@ const BUSY_MS = 50;
 /** Longer than most requests, so freed slots are refilled quickly while there is a backlog. */
 const STAY_BUSY_MS = 2_000;
 const AFTER_ERROR_MS = 5_000;
+const CLEAN_UP_EVERY_MS = 60 * 60 * 1000;
 
 const config = loadConfig([
   'DATABASE_URL',
   'REDIS_URL',
   'ENCRYPTION_KEY',
   'ALLOW_PRIVATE_DESTINATIONS',
+  'EVENT_RETENTION_DAYS',
   'LOG_LEVEL',
 ]);
 const log = pino({ level: config.LOG_LEVEL, serializers: { err: describeError } });
@@ -73,10 +76,23 @@ async function relay() {
 }
 const relaying = relay();
 
+async function cleanUpRegularly() {
+  while (!stop.signal.aborted) {
+    try {
+      const deletedEvents = await cleanUp(db, config.EVENT_RETENTION_DAYS);
+      log.info({ deletedEvents }, 'Deleted old data');
+    } catch (err) {
+      log.error({ err }, 'Could not delete old data. Trying again in an hour.');
+    }
+    await sleep(CLEAN_UP_EVERY_MS, undefined, { signal: stop.signal }).catch(() => {});
+  }
+}
+const cleaning = cleanUpRegularly();
+
 async function shutdown() {
   log.info('Finishing active deliveries before shutdown');
   stop.abort();
-  await relaying;
+  await Promise.all([relaying, cleaning]);
   await worker.close();
   await queue.close();
   await sender.close();

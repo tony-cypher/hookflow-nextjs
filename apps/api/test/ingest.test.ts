@@ -8,6 +8,7 @@ import {
   database,
   ingestUrl,
   log,
+  secretBox,
   useApi,
   type Created,
 } from './support.ts';
@@ -52,8 +53,14 @@ function sendStripe(source: Source, payload: string | Buffer, key = secret) {
 const stripeEvent = (id = `evt_${randomUUID()}`) =>
   JSON.stringify({ id, type: 'charge.succeeded', data: { amount: 1.5 } }, null, 2);
 
-const savedEvents = (source: Source) =>
-  database.ownerDb.select().from(events).where(eq(events.sourceId, source.id));
+async function savedEvents(source: Source) {
+  const rows = await database.ownerDb.select().from(events).where(eq(events.sourceId, source.id));
+  return rows.map((row) => ({
+    ...row,
+    encrypted: row.body,
+    body: secretBox.decryptBytes(row.body, row.organizationId),
+  }));
+}
 
 test('saves a signed webhook exactly as it arrived', async () => {
   const { source } = await createSource();
@@ -64,6 +71,7 @@ test('saves a signed webhook exactly as it arrived', async () => {
   expect(others).toEqual([]);
   expect(event).toMatchObject({ idempotencyKey: 'id:evt_1', eventType: 'charge.succeeded' });
   expect(event?.body.toString()).toBe(payload);
+  expect(event?.encrypted.toString('latin1')).not.toContain('charge.succeeded');
   expect(event?.headers).toHaveProperty('stripe-signature');
   expect(event?.headers).not.toHaveProperty('authorization');
 });
@@ -205,6 +213,63 @@ test('only people who manage sources can see a destination signing secret', asyn
   expect((await stranger.send('GET', secretUrl)).statusCode).toBe(404);
   const viaOwnUrl = `${ownUrl}/destinations/${id}/signing-secret`;
   expect((await stranger.send('GET', viaOwnUrl)).statusCode).toBe(404);
+});
+
+test('after replacing a source secret, the old one works for a day or until it is removed', async () => {
+  const { owner, sourceUrl, source, patch } = await createSource();
+  const statusWith = async (key: string) =>
+    (await sendStripe(source, stripeEvent(), key)).statusCode;
+  const { oldSecretWorksUntil } = (await patch({ signingSecret: 'whsec_replacement' })).json<{
+    oldSecretWorksUntil: string;
+  }>();
+  expect((Date.parse(oldSecretWorksUntil) - Date.now()) / 3_600_000).toBeCloseTo(24, 1);
+  expect(await statusWith('whsec_replacement')).toBe(200);
+  expect(await statusWith(secret)).toBe(200);
+
+  const setExpiry = (date: Date) =>
+    database.ownerDb
+      .update(sources)
+      .set({ previousSecretExpiresAt: date })
+      .where(eq(sources.id, source.id));
+  await setExpiry(new Date(Date.now() - 1000));
+  expect(await statusWith(secret)).toBe(401);
+  expect((await owner.send('GET', sourceUrl)).json()).toMatchObject({ oldSecretWorksUntil: null });
+
+  await setExpiry(new Date(Date.now() + 60_000));
+  expect(await statusWith(secret)).toBe(200);
+  // Correcting a typo in the new secret keeps the one the provider still uses.
+  await patch({ signingSecret: 'whsec_corrected' });
+  expect(await statusWith(secret)).toBe(200);
+  expect(await statusWith('whsec_replacement')).toBe(401);
+  expect((await owner.send('DELETE', `${sourceUrl}/old-secret`)).statusCode).toBe(204);
+  expect(await statusWith(secret)).toBe(401);
+  expect(await statusWith('whsec_corrected')).toBe(200);
+});
+
+test('replacing a destination secret keeps the old one until it is removed', async () => {
+  const { owner, organizationUrl, addDestination } = await createSource();
+  const { id } = (await addDestination()).json<Created>();
+  const url = `${organizationUrl}/destinations/${id}`;
+  const shown = async () =>
+    (await owner.send('GET', `${url}/signing-secret`)).json<{ signingSecret: string }>()
+      .signingSecret;
+  const stored = async () => {
+    const [row] = await database.ownerDb.select().from(destinations).where(eq(destinations.id, id));
+    const { organizationId = '', previousSigningSecret } = row ?? {};
+    return previousSigningSecret && secretBox.decrypt(previousSigningSecret, organizationId);
+  };
+  const before = await shown();
+  const response = await owner.send('POST', `${url}/replace-secret`);
+  expect(response.statusCode).toBe(200);
+  expect(response.json()).toMatchObject({ oldSecretWorksUntil: expect.any(String) as string });
+  expect(await shown()).not.toBe(before);
+  expect(await stored()).toBe(before);
+  // A second click must not end the secret that is still in use.
+  expect((await owner.send('POST', `${url}/replace-secret`)).statusCode).toBe(409);
+  expect(await stored()).toBe(before);
+  await owner.send('DELETE', `${url}/old-secret`);
+  expect(await stored()).toBeNull();
+  expect((await owner.send('POST', `${url}/replace-secret`)).statusCode).toBe(200);
 });
 
 test('refuses a payment provider secret key', async () => {

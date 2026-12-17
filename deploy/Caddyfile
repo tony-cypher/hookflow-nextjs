@@ -1,0 +1,43 @@
+{
+	# Webhook addresses and password reset links are secrets, so keep them out of the logs.
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers delete
+			}
+		}
+	}
+}
+
+(api) {
+	reverse_proxy api:4000 {
+		# Requests wait while the API restarts, so an update doesn't turn webhooks away.
+		lb_try_duration 20s
+	}
+}
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+
+	handle /api/* {
+		import api
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}
+
+# A separate address for webhooks. It offers nothing else.
+{$INGEST_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+
+	handle /in/* {
+		import api
+	}
+	handle {
+		respond 404
+	}
+}
